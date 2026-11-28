@@ -214,19 +214,24 @@ def _date_hits(line, received):
             # Look after the first clock and optional displayed range; the
             # shared offset is usually at the end of a conference invitation.
             candidate = re.split(r'[;；。]|\.\s|\s,\s', remainder, maxsplit=1)[0][:44]
-            offset = re.search(r'(?:GMT|UTC)\s*([+-])(\d{1,2})(?::?(\d{2}))?', candidate, re.I)
-            trailing_offset = re.match(r'\s*([+-])(\d{2}):?(\d{2})\b', candidate)
+            offset = re.search(r'(?:GMT|UTC)\s*([+-])\s*([\d:]*)', candidate, re.I)
+            trailing_offset = re.match(r'\s*([+-])([\d:]*)', candidate)
             zone = HKT
             # A range such as 14:00-15:00 is not a UTC offset; only
             # recognise a bare signed offset on an ISO-style timestamp.
             raw = offset or (trailing_offset if after.startswith('T') and not meridiem else None)
             if raw:
-                hh, mm = int(raw[2]), int(raw[3] or 0)
-                if hh < 24 and mm < 60:
-                    zone = timezone(timedelta(hours=hh, minutes=mm) * (1 if raw[1] == '+' else -1))
+                # An explicit but invalid offset must never be treated as a
+                # confirmed Hong Kong time. Match the entire numeric token.
+                parsed = re.fullmatch(r'(\d{1,2})(?::?(\d{2}))?' if offset else r'(\d{2}):?(\d{2})', raw[2])
+                if not parsed or int(parsed[1]) >= 24 or int(parsed[2] or 0) >= 60:
+                    hits.append((m.start(), m.end() + clock.end(), '', 'unknown', '时区偏移格式无效，请手动核对。'))
+                    continue
+                hh, mm = int(parsed[1]), int(parsed[2] or 0)
+                zone = timezone(timedelta(hours=hh, minutes=mm) * (1 if raw[1] == '+' else -1))
             elif re.search(r'\b(?:UTC|GMT)\b', candidate, re.I) or (after.startswith('T') and candidate.startswith('Z')):
                 zone = timezone.utc
-            elif re.search(r'\b(?:EST|EDT|PST|PDT|BST|CST|IST|CEST|CET)\b', candidate):
+            elif re.search(r'\b(?:EST|EDT|PST|PDT|BST|CST|IST|CEST|CET)\b', candidate, re.I):
                 hits.append((m.start(), m.end() + clock.end(), '', 'unknown', '时区缩写不明确，请手动核对。'))
                 continue
             elif not re.search(r'HKT|香港|北京|北京时间|北京時間|GMT\+8|UTC\+8|SGT', candidate, re.I):

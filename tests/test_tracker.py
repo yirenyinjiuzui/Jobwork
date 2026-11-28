@@ -38,6 +38,24 @@ class NoticeTests(unittest.TestCase):
         self.assertEqual(event['date_precision']['interview_at'], 'exact')
         self.assertEqual(self.parse('Interview invitation\nDate/Time: 2026-11-23T14:00-05:00')['interview_at'], '2026-11-24T03:00+08:00')
 
+    def test_invalid_or_ambiguous_timezone_does_not_invent_a_deadline(self):
+        for value in ('2026-12-01 10:00 GMT+25:00', '2026-12-01 10:00 UTC+05:99',
+                      '2026-12-01T10:00+24:00', '2026-12-01 10:00 UTC+5:3',
+                      '2026-12-01 10:00 pst'):
+            with self.subTest(value=value):
+                notice = self.parse('Online assessment. Deadline: '+value)
+                self.assertFalse(notice['deadline'])
+                self.assertEqual(notice['date_precision']['deadline'], 'unknown')
+                self.assertIn('时区', notice['notes'])
+        valid = self.parse('Online assessment. Deadline: 2026-12-01 10:00 GMT+05:30')
+        self.assertEqual(valid['deadline'], '2026-12-01T12:30+08:00')
+        self.assertEqual(valid['date_precision']['deadline'], 'exact')
+        # An explicitly invalid timezone cannot replace an existing confirmed slot.
+        old = self.parse('Interview invitation. Date/Time: 2026-12-02 14:00 HKT.', '2026-11-17T10:00+08:00')
+        new = self.parse('Interview rescheduled. Date/Time: 2026-12-03 10:00 UTC+25:00')
+        self.assertFalse(new['interview_at'])
+        self.assertEqual(apply_notice(new, apply_notice(old, None))['interview_at'], old['interview_at'])
+
     def test_distinguishes_interview_and_reply_due_date(self):
         notice = self.parse('Interview is scheduled for 23 Nov 2026 14:00 HKT. Please reply by 21 Nov 2026 17:00 HKT.')
         self.assertEqual(notice['interview_at'], '2026-11-23T14:00+08:00')
