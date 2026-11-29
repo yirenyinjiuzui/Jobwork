@@ -58,3 +58,61 @@ class VerificationTests(unittest.TestCase):
   with self.s.connect(True) as db:
    row=db.execute('SELECT value FROM settings WHERE key=?',('source_review:'+str(self.src['id']),)).fetchone();info=json.loads(row[0]);info['seen_at'][self.a['source_id']]='2020-01-01T00:00:00+00:00';db.execute('UPDATE settings SET value=? WHERE key=?',(json.dumps(info),'source_review:'+str(self.src['id'])))
   self.assertTrue(self.jobs()[0]['active']);self.assertTrue(self.jobs()[0]['source_verification']['uncertain'])
+ def test_deleted_source_response_cannot_populate_reused_source_id(self):
+  self.check([self.a])
+  app=self.s.save_job_as_application(self.jobs()[0]['id'])
+  entered=threading.Event();release=threading.Event();results=[]
+  def fetch(_):
+   entered.set();release.wait(4);return [self.a,self.b]
+  with patch('discovery.fetch_jobs',side_effect=fetch):
+   worker=threading.Thread(target=lambda:results.extend(self.s.check_sources(self.src['id'])))
+   worker.start()
+   try:
+    self.assertTrue(entered.wait(3))
+    self.s.delete_source(self.src['id'])
+    replacement=self.s.save_source(dict(provider='greenhouse',board='newfictionalsource',company='New Fictional Source'))
+    self.assertEqual(replacement['id'],self.src['id'])
+   finally:
+    release.set();worker.join(4)
+  self.assertFalse(worker.is_alive())
+  self.assertEqual(self.jobs(),[])
+  self.assertFalse(self.s.state()['sources'][0]['initialized'])
+  self.assertEqual(self.s.applications()[0],app)
+  self.assertEqual(self.s.state()['notifications'],[])
+  with self.s.connect() as db:
+   for prefix in ('source_check:','source_review:'):
+    self.assertIsNone(db.execute('SELECT value FROM settings WHERE key=?',(prefix+str(replacement['id']),)).fetchone())
+ def test_new_source_clears_orphaned_legacy_poll_state(self):
+  self.check([self.a])
+  # Simulate a source removed using the earlier implementation.
+  with self.s.connect(True) as db:
+   db.execute('DELETE FROM sources WHERE id=?',(self.src['id'],))
+  replacement=self.s.save_source(dict(provider='greenhouse',board='replacement',company='Replacement'))
+  self.assertEqual(replacement['id'],self.src['id'])
+  with self.s.connect() as db:
+   for prefix in ('source_check:','source_review:'):
+    self.assertIsNone(db.execute('SELECT value FROM settings WHERE key=?',(prefix+str(replacement['id']),)).fetchone())
+  self.assertEqual(self.jobs(),[])
+  self.assertFalse(self.s.state()['sources'][0]['initialized'])
+ def test_batch_poll_skips_source_replaced_before_request_starts(self):
+  previous=self.s.save_source(dict(provider='greenhouse',board='oldsecond',company='Old Second'))
+  entered=threading.Event();release=threading.Event();calls=[];results=[]
+  def fetch(source):
+   calls.append(source['board'])
+   if source['id']==self.src['id']:
+    entered.set();release.wait(4)
+   return []
+  with patch('discovery.fetch_jobs',side_effect=fetch):
+   worker=threading.Thread(target=lambda:results.extend(self.s.check_sources()))
+   worker.start()
+   try:
+    self.assertTrue(entered.wait(3))
+    self.s.delete_source(previous['id'])
+    replacement=self.s.save_source(dict(provider='greenhouse',board='newsecond',company='New Second'))
+    self.assertEqual(replacement['id'],previous['id'])
+   finally:
+    release.set();worker.join(4)
+  self.assertFalse(worker.is_alive())
+  self.assertEqual(calls,[self.src['board']])
+  self.assertIn('旧请求已跳过',results[-1]['error'])
+  self.assertEqual(self.s.state()['sources'][-1]['last_checked'],'')

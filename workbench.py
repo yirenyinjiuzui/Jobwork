@@ -300,13 +300,22 @@ class Store:
             else:
                 id=db.execute('INSERT INTO sources(provider,board,company) VALUES (?,?,?)',
                     (vals['provider'],vals['board'],vals['company'])).lastrowid
+                # Older versions could leave these keys after deleting a source.
+                self._clear_source_poll_state(db,id)
             return self.record(db,'sources',id)
+
+    @staticmethod
+    def _clear_source_poll_state(db,id):
+        db.execute('DELETE FROM settings WHERE key IN (?,?,?)',
+                   (f'demo_phase_{id}',f'source_check:{id}',f'source_review:{id}'))
 
     def delete_source(self,id):
         with self.connect(True) as db:
             self.record(db,'sources',id)
             db.execute('DELETE FROM sources WHERE id=?',(int(id),))
-            db.execute('DELETE FROM settings WHERE key=?',(f'demo_phase_{id}',))
+            # SQLite can reuse the deleted source's numeric ID. Invalidate any
+            # outstanding poll and its review snapshot in the same transaction.
+            self._clear_source_poll_state(db,id)
 
     @staticmethod
     def put_job(db, item, board_id=None):
@@ -381,6 +390,10 @@ class Store:
         for src in sources:
             request_token=secrets.token_hex(16)
             with self.connect(True) as db:
+                current=db.execute('SELECT provider,board FROM sources WHERE id=?',(src['id'],)).fetchone()
+                if not current or (current['provider'],current['board'])!=(src['provider'],src['board']):
+                    results.append({'id':src['id'],'error':'招聘源已删除或更换，旧请求已跳过'})
+                    continue
                 db.execute('INSERT INTO settings(key,value) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value',
                     ('source_check:'+str(src['id']),request_token))
             try:
