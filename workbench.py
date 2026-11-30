@@ -142,6 +142,11 @@ class Store:
                 self._recover_interview_replies(db)
             db.execute("INSERT OR IGNORE INTO settings(key,value) VALUES ('calendar_id',?)",(secrets.token_hex(16),))
             self._migrate_job_links(db)
+            # Backfill durable instance tokens on existing databases without
+            # changing their schema or adding triggers (the snapshot tool rejects
+            # triggers). All supported source inserts allocate a fresh token.
+            db.execute("""INSERT OR IGNORE INTO settings(key,value)
+                SELECT 'source_instance:' || id,lower(hex(randomblob(16))) FROM sources""")
 
     @staticmethod
     def _recover_interview_replies(db):
@@ -297,17 +302,26 @@ class Store:
                 if (old['provider'],old['board']) != (vals['provider'],vals['board']):
                     raise ValueError('更换招聘源地址时请先添加新源，再删除旧源')
                 db.execute('UPDATE sources SET company=? WHERE id=?',(vals['company'],id))
+                # Source display labels also apply to its catalogue jobs. Existing
+                # application records/history stay independent and unchanged.
+                db.execute('UPDATE jobs SET company=? WHERE board_id=?',(vals['company'],id))
             else:
                 id=db.execute('INSERT INTO sources(provider,board,company) VALUES (?,?,?)',
                     (vals['provider'],vals['board'],vals['company'])).lastrowid
                 # Older versions could leave these keys after deleting a source.
-                self._clear_source_poll_state(db,id)
+                self._initialize_source_instance(db,id)
             return self.record(db,'sources',id)
+
+    @classmethod
+    def _initialize_source_instance(cls,db,id):
+        cls._clear_source_poll_state(db,id)
+        db.execute('INSERT INTO settings(key,value) VALUES (?,?)',
+                   (f'source_instance:{id}',secrets.token_hex(16)))
 
     @staticmethod
     def _clear_source_poll_state(db,id):
-        db.execute('DELETE FROM settings WHERE key IN (?,?,?)',
-                   (f'demo_phase_{id}',f'source_check:{id}',f'source_review:{id}'))
+        db.execute('DELETE FROM settings WHERE key IN (?,?,?,?)',
+                   (f'demo_phase_{id}',f'source_check:{id}',f'source_review:{id}',f'source_instance:{id}'))
 
     def delete_source(self,id):
         with self.connect(True) as db:
@@ -382,18 +396,45 @@ class Store:
             db.execute('INSERT INTO settings(key,value) VALUES (?,?)',(key,str(app['id'])))
             return app
 
-    def check_sources(self, id=None):
+    _SOURCE_SNAPSHOT = """SELECT s.*,i.value AS source_instance
+        FROM sources s JOIN settings i ON i.key='source_instance:' || s.id"""
+
+    @classmethod
+    def _current_source_instance(cls,db,src):
+        row=db.execute(cls._SOURCE_SNAPSHOT+' WHERE s.id=? AND i.value=?',
+                       (src['id'],src['source_instance'])).fetchone()
+        if not row or (row['provider'],row['board'])!=(src['provider'],src['board']):
+            return None
+        return row
+
+    @classmethod
+    def _pending_source(cls,db,src,token):
+        row=cls._current_source_instance(db,src)
+        stored=db.execute('SELECT value FROM settings WHERE key=?',('source_check:'+str(src['id']),)).fetchone()
+        return row if row and stored and stored[0]==token else None
+
+    def check_sources(self, id=None, *, include_demo=True):
         from discovery import fetch_jobs, detect_changes, DiscoveryError
         with self.connect() as db:
-            sources=[self.record(db,'sources',id)] if id is not None else self.rows(db,'SELECT * FROM sources WHERE enabled=1 ORDER BY id')
+            if id is not None:
+                sources=self.rows(db,self._SOURCE_SNAPSHOT+' WHERE s.id=?',(int(id),))
+                if not sources:
+                    raise ValueError('找不到该招聘来源')
+            else:
+                where=' WHERE s.enabled=1'+("" if include_demo else " AND s.provider!='demo'")
+                sources=self.rows(db,self._SOURCE_SNAPSHOT+where+' ORDER BY s.id')
         results=[]
+        replaced='招聘源已删除或重建，旧请求已跳过'
+        discarded='较旧请求结果已丢弃，未覆盖较新的来源状态'
         for src in sources:
             request_token=secrets.token_hex(16)
             with self.connect(True) as db:
-                current=db.execute('SELECT provider,board FROM sources WHERE id=?',(src['id'],)).fetchone()
-                if not current or (current['provider'],current['board'])!=(src['provider'],src['board']):
-                    results.append({'id':src['id'],'error':'招聘源已删除或更换，旧请求已跳过'})
+                current=self._current_source_instance(db,src)
+                if not current:
+                    results.append({'id':src['id'],'skipped':True,'reason':replaced})
                     continue
+                # A rename does not change the source lifetime or its baseline.
+                src=dict(current)
                 db.execute('INSERT INTO settings(key,value) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value',
                     ('source_check:'+str(src['id']),request_token))
             try:
@@ -406,21 +447,22 @@ class Store:
                 else:
                     jobs=fetch_jobs(src)
             except (DiscoveryError,OSError,ValueError) as e:
-                error=short(e,400)
+                error=short(e,400) or '招聘源检查失败，未返回具体原因'
                 with self.connect(True) as db:
-                    current=db.execute('SELECT value FROM settings WHERE key=?',('source_check:'+str(src['id']),)).fetchone()
-                    if current and current[0]==request_token:
-                        db.execute('UPDATE sources SET last_checked=?,last_error=? WHERE id=?',(now(),error,src['id']))
+                    if not self._pending_source(db,src,request_token):
+                        results.append({'id':src['id'],'skipped':True,'reason':discarded})
+                        continue
+                    db.execute('UPDATE sources SET last_checked=?,last_error=? WHERE id=?',(now(),error,src['id']))
                 results.append({'id':src['id'],'error':error})
                 continue
             with self.connect(True) as db:
-                stale=db.execute('SELECT * FROM sources WHERE id=?',(src['id'],)).fetchone()
+                stale=self._pending_source(db,src,request_token)
                 if not stale:
+                    results.append({'id':src['id'],'skipped':True,'reason':discarded})
                     continue
-                current=db.execute('SELECT value FROM settings WHERE key=?',('source_check:'+str(src['id']),)).fetchone()
-                if not current or current[0]!=request_token:
-                    results.append({'id':src['id'],'error':'较旧请求结果已丢弃，未覆盖较新的来源状态'})
-                    continue
+                # A valid response must use the *current* label, even if the
+                # source was renamed while its network request was in flight.
+                jobs=[{**item,'company':stale['company']} for item in jobs]
                 old=self.rows(db,'SELECT * FROM jobs WHERE board_id=?',(src['id'],))
                 changes=detect_changes(old,jobs,initialized=bool(stale['initialized']))
                 missing=[]

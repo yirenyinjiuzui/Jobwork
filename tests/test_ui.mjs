@@ -72,6 +72,17 @@ async function main(){
   await click('载入演示记录');assert(text().includes('预留 60 分钟完成网测'));
   run("setTab('discovery')");assert(text().includes('目标公司'));
   assert(byid('source-provider').children.some(x=>x.value==='smartrecruiters'));
+  const skippedOnly=run("checkMessage({results:[{id:1,skipped:true,reason:'旧请求'}]})");
+  assert.match(skippedOnly,/1 个来源已跳过/);
+  assert.match(skippedOnly,/本次未完成任何来源检查/);
+  assert.doesNotMatch(skippedOnly,/来源失败|未发现新开|没有新开|来源列表/);
+  const mixed=run("checkMessage({results:[{id:1,skipped:true,reason:'旧请求'},{id:2,new:1,baseline:true},{id:3,error:'offline'}]})");
+  assert.match(mixed,/发现 1 个新开/);
+  assert.match(mixed,/1 个来源已建立基线/);
+  assert.match(mixed,/1 个来源已跳过/);
+  assert.match(mixed,/1 个来源失败/);
+  assert.doesNotMatch(mixed,/2 个来源失败/);
+
   await click('检查全部招聘源');assert(byid('status').textContent.includes('个来源已建立基线'),byid('status').textContent);
   await click('检查全部招聘源');assert(byid('status').textContent.includes('发现 1 个新开'),byid('status').textContent);
   run("jobRoute='hk'; render()");assert(text().includes('存到投递台账'));

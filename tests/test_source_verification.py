@@ -52,7 +52,7 @@ class VerificationTests(unittest.TestCase):
   with patch('discovery.fetch_jobs',side_effect=fetch):
    worker=threading.Thread(name='old-snapshot',target=lambda:results.extend(self.s.check_sources(self.src['id'])));worker.start();self.assertTrue(entered.wait(3))
    self.s.check_sources(self.src['id']);release.set();worker.join(4);self.assertFalse(worker.is_alive())
-  self.assertIn('较旧请求',results[0]['error']);self.assertTrue(all(j['active'] for j in self.jobs()));self.assertTrue(all(not j['source_verification']['uncertain'] for j in self.jobs()))
+  self.assertTrue(results[0]['skipped']);self.assertNotIn('error',results[0]);self.assertIn('较旧请求',results[0]['reason']);self.assertTrue(all(j['active'] for j in self.jobs()));self.assertTrue(all(not j['source_verification']['uncertain'] for j in self.jobs()))
  def test_aged_record_is_unverified_without_changing_status(self):
   self.check([self.a])
   with self.s.connect(True) as db:
@@ -114,5 +114,168 @@ class VerificationTests(unittest.TestCase):
     release.set();worker.join(4)
   self.assertFalse(worker.is_alive())
   self.assertEqual(calls,[self.src['board']])
-  self.assertIn('旧请求已跳过',results[-1]['error'])
+  self.assertTrue(results[-1]['skipped']);self.assertNotIn('error',results[-1]);self.assertIn('旧请求已跳过',results[-1]['reason'])
   self.assertEqual(self.s.state()['sources'][-1]['last_checked'],'')
+ def test_batch_same_board_recreation_needs_own_baseline(self):
+  previous=self.s.save_source(dict(provider='greenhouse',board='sameboard',company='Old Second'))
+  entered=threading.Event();release=threading.Event();calls=[];results=[]
+  def fetch(source):
+   calls.append(source['board'])
+   if source['id']==self.src['id']:
+    entered.set();release.wait(4);return [self.a]
+   return [{**self.a,'source_id':'greenhouse:sameboard:D','company':source['company'],'title':'D role','requisition':'D-001'}]
+  with patch('discovery.fetch_jobs',side_effect=fetch):
+   worker=threading.Thread(target=lambda:results.extend(self.s.check_sources()))
+   worker.start()
+   try:
+    self.assertTrue(entered.wait(3))
+    self.s.delete_source(previous['id'])
+    replacement=self.s.save_source(dict(provider='greenhouse',board='sameboard',company='New Second'))
+    self.assertEqual(replacement['id'],previous['id'])
+   finally:
+    release.set();worker.join(4)
+   self.assertFalse(worker.is_alive())
+   self.assertEqual(calls,[self.src['board']])
+   self.assertTrue(results[-1]['skipped'])
+   self.assertNotIn('error',results[-1])
+   fresh=next(x for x in self.s.state()['sources'] if x['id']==replacement['id'])
+   self.assertEqual(fresh['last_checked'],'')
+   self.assertFalse(fresh['initialized'])
+   self.assertFalse([j for j in self.jobs() if j['board_id']==replacement['id']])
+   baseline=self.s.check_sources(replacement['id'])[0]
+   self.assertTrue(baseline['baseline'])
+   self.assertEqual(baseline['new'],0)
+   self.assertEqual(next(j for j in self.jobs() if j['requisition']=='D-001')['company'],'New Second')
+ def test_rename_keeps_baseline_and_current_display_name(self):
+  self.check([self.a])
+  app=self.s.save_job_as_application(self.jobs()[0]['id'])
+  renamed=self.s.save_source({**self.src,'company':'Renamed Source'})
+  self.assertTrue(renamed['initialized'])
+  self.assertEqual(self.jobs()[0]['company'],'Renamed Source')
+  entered=threading.Event();release=threading.Event();results=[]
+  def fetch(_):
+   entered.set();release.wait(4);return [self.a,self.b]
+  with patch('discovery.fetch_jobs',side_effect=fetch):
+   worker=threading.Thread(target=lambda:results.extend(self.s.check_sources(self.src['id'])))
+   worker.start()
+   try:
+    self.assertTrue(entered.wait(3))
+    self.s.save_source({**self.src,'company':'Latest Display'})
+   finally:
+    release.set();worker.join(4)
+  self.assertFalse(worker.is_alive())
+  self.assertFalse(results[0]['baseline'])
+  self.assertEqual(results[0]['new'],1)
+  self.assertTrue(all(j['company']=='Latest Display' for j in self.jobs()))
+  self.assertTrue(all('Latest Display' in x['title'] for x in self.s.state()['notifications']))
+  self.assertEqual(self.s.applications()[0],app)
+ def test_stale_failure_is_skipped_and_does_not_mark_replacement(self):
+  entered=threading.Event();release=threading.Event();results=[]
+  def fail(_):
+   entered.set();release.wait(4);raise DiscoveryError('old request HTTP failure')
+  with patch('discovery.fetch_jobs',side_effect=fail):
+   worker=threading.Thread(target=lambda:results.extend(self.s.check_sources(self.src['id'])))
+   worker.start()
+   try:
+    self.assertTrue(entered.wait(3))
+    self.s.delete_source(self.src['id'])
+    fresh=self.s.save_source({**self.src,'id':None,'company':'Replacement'})
+    self.assertEqual(fresh['id'],self.src['id'])
+   finally:
+    release.set();worker.join(4)
+  self.assertFalse(worker.is_alive())
+  self.assertTrue(results[0]['skipped'])
+  self.assertNotIn('error',results[0])
+  self.assertEqual(self.s.state()['sources'][0]['last_error'],'')
+  self.assertEqual(self.s.state()['sources'][0]['last_checked'],'')
+
+ def test_migration_and_rename_keep_existing_instance_and_baseline(self):
+  self.check([self.a])
+  with self.s.connect(True) as db:
+   db.execute("DELETE FROM settings WHERE key LIKE 'source_instance:%'")
+  filename=self.s.file
+  migrated=Store(filename)
+  def instance():
+   with migrated.connect() as db:
+    return db.execute('SELECT value FROM settings WHERE key=?',(f"source_instance:{self.src['id']}",)).fetchone()[0]
+  token=instance()
+  self.assertTrue(token)
+  self.assertTrue(migrated.state()['sources'][0]['initialized'])
+  migrated.save_source({**self.src,'company':'New Display'})
+  self.assertEqual(instance(),token)
+  self.assertEqual(Store(filename).state()['sources'][0]['company'],'New Display')
+  self.assertEqual(instance(),token)
+  migrated.delete_source(self.src['id'])
+  recreated=migrated.save_source({**self.src,'id':None})
+  self.assertEqual(recreated['id'],self.src['id'])
+  self.assertNotEqual(instance(),token)
+  self.assertFalse(recreated['initialized'])
+ def test_automatic_batch_excludes_demo_and_protects_recreated_source(self):
+  demo=self.s.save_source(dict(provider='demo',board='sample',company='Demo'))
+  previous=self.s.save_source(dict(provider='greenhouse',board='second',company='Old Second'))
+  entered=threading.Event();release=threading.Event();calls=[];results=[]
+  def fetch(source):
+   calls.append(source['id'])
+   if source['id']==self.src['id']:
+    entered.set();release.wait(4)
+   return [self.a]
+  with patch('discovery.fetch_jobs',side_effect=fetch):
+   worker=threading.Thread(target=lambda:results.extend(self.s.check_sources(include_demo=False)))
+   worker.start()
+   try:
+    self.assertTrue(entered.wait(3))
+    self.s.delete_source(previous['id'])
+    fresh=self.s.save_source({**previous,'id':None})
+    self.assertEqual(fresh['id'],previous['id'])
+   finally:
+    release.set();worker.join(4)
+  self.assertFalse(worker.is_alive())
+  self.assertEqual(calls,[self.src['id']])
+  self.assertEqual([r['id'] for r in results],[self.src['id'],fresh['id']])
+  self.assertTrue(results[-1]['skipped'])
+  self.assertTrue(all(s['last_checked']=='' for s in self.s.state()['sources'] if s['id'] in (demo['id'],fresh['id'])))
+ def test_deleted_source_without_replacement_returns_a_skip(self):
+  entered=threading.Event();release=threading.Event();results=[]
+  def fetch(_):
+   entered.set();release.wait(4);return [self.a]
+  with patch('discovery.fetch_jobs',side_effect=fetch):
+   worker=threading.Thread(target=lambda:results.extend(self.s.check_sources(self.src['id'])))
+   worker.start()
+   try:
+    self.assertTrue(entered.wait(3))
+    self.s.delete_source(self.src['id'])
+   finally:
+    release.set();worker.join(4)
+  self.assertFalse(worker.is_alive())
+  self.assertEqual(len(results),1)
+  self.assertTrue(results[0]['skipped'])
+  self.assertNotIn('error',results[0])
+  self.assertEqual(self.jobs(),[])
+
+ def test_inflight_same_board_recreation_keeps_prior_application(self):
+  self.check([self.a]);app=self.s.save_job_as_application(self.jobs()[0]['id'])
+  entered=threading.Event();release=threading.Event();results=[]
+  def fetch(_):
+   entered.set();release.wait(4);return [self.a,self.b]
+  with patch('discovery.fetch_jobs',side_effect=fetch):
+   worker=threading.Thread(target=lambda:results.extend(self.s.check_sources(self.src['id'])))
+   worker.start()
+   try:
+    self.assertTrue(entered.wait(3))
+    self.s.delete_source(self.src['id'])
+    replacement=self.s.save_source({**self.src,'id':None,'company':'Replacement'})
+    self.assertEqual(replacement['id'],self.src['id'])
+   finally:
+    release.set();worker.join(4)
+  self.assertFalse(worker.is_alive())
+  self.assertTrue(results[0]['skipped'])
+  self.assertNotIn('error',results[0])
+  self.assertEqual(self.jobs(),[])
+  self.assertFalse(self.s.state()['sources'][0]['initialized'])
+  self.assertEqual(self.s.applications()[0],app)
+  self.assertEqual(self.s.state()['notifications'],[])
+ def test_active_blank_failure_is_still_reported_as_failure(self):
+  with patch('discovery.fetch_jobs',side_effect=TimeoutError()):result=self.s.check_sources()[0]
+  self.assertTrue(result['error'])
+  self.assertNotIn('skipped',result)
+  self.assertEqual(self.s.state()['sources'][0]['last_error'],result['error'])
