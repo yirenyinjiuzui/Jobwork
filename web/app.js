@@ -329,7 +329,7 @@ function recordSearch(query){
   };
 }
 function resetJobLimits(){jobLimit=jobPageSize;jobReviewLimit=jobPageSize;}
-function renderJobs(target){
+function renderJobs(target,reveal=null){
   const pool=state.jobs.filter(j=>!openOnly||j.active!==false&&j.active!==0)
     .filter(recordSearch(jobSearch));
   const rows=pool.filter(j=>jobRoute==='hk'?j.career_type==='intern'&&j.location_review?.hk_onsite===true:jobRoute==='cn'?j.career_type==='graduate'&&(['mainland','both'].includes(j.region)||!j.region&&mainlandCandidate(j.location)):!jobRoute||j.career_type===jobRoute);
@@ -349,23 +349,34 @@ function renderJobs(target){
     const button=btn(label,()=>{
       if(kind==='jobs')jobLimit+=jobPageSize;
       else jobReviewLimit+=jobPageSize;
-      renderJobs(target);
-      const next=qs('#'+kind+'-more',target);
-      const fallback=kind==='jobs'?target:qs('#job-review-results',target);
-      (next||fallback)?.focus({preventScroll:true});
+      // Render both lists, but hand keyboard focus to the start of this newly
+      // revealed batch. The moved/disappearing button is after the new rows.
+      renderJobs(target,{kind,index:visibleCount});
     },'small');
     button.id=kind+'-more';
     return node('div','actions',button);
   };
   target.tabIndex=-1;
+  let firstNewRow=null;
+  const renderList=(kind,jobs)=>{
+    const rendered=jobs.map(renderRow);
+    if(reveal?.kind===kind)firstNewRow=rendered[reveal.index]||null;
+    return list(rendered);
+  };
   if(rows.length){
-    target.append(list(visible.map(renderRow)));
+    target.append(renderList('jobs',visible));
     const additional=more('jobs','显示更多岗位',visible.length,rows.length);
     if(additional)target.append(additional);
   }else target.append(empty('没有符合当前筛选的明确岗位。可查看待复核项或切回全部范围。'));
   if(review.length){
-    const section=node('section','details',node('h3','','地点待复核（不计入香港实地实习）：'+review.length+' 个'+(visibleReview.length<review.length?' · 已显示 '+visibleReview.length+' 个':'')),paragraph('仍可查看、手动核对和收藏；没有删除或覆盖原地点。','meta'),list(visibleReview.map(renderRow)),more('review','显示更多待复核岗位',visibleReview.length,review.length));
+    const section=node('section','details',node('h3','','地点待复核（不计入香港实地实习）：'+review.length+' 个'+(visibleReview.length<review.length?' · 已显示 '+visibleReview.length+' 个':'')),paragraph('仍可查看、手动核对和收藏；没有删除或覆盖原地点。','meta'),renderList('review',visibleReview),more('review','显示更多待复核岗位',visibleReview.length,review.length));
     section.id='job-review-results';section.tabIndex=-1;target.append(section);
+  }
+  if(firstNewRow){
+    // Programmatic focus keeps the row out of the ordinary tab order. The
+    // next Tab reaches its first interactive child; scroll to the added row.
+    firstNewRow.tabIndex=-1;
+    firstNewRow.focus();
   }
 }
 

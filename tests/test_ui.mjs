@@ -29,7 +29,7 @@ class Element {
   setAttribute(k,v){this.attrs[k]=v;}
   removeAttribute(k){delete this.attrs[k];}
   addEventListener(k,f){this.handlers[k]=f;}
-  focus(){}
+  focus(){document.activeElement=this;}
   reportValidity(){return true;}
   click(){}
   remove(){}
@@ -561,15 +561,30 @@ async function main(){
   const jobResults=()=>byid('job-results');
   const reviewResults=()=>jobResults().children.find(n=>n.tagName==='section');
   const confirmedResults=()=>jobResults().children.filter(n=>n!==reviewResults()).map(n=>n.textContent||'').join('');
+  const visibleJobs=target=>nodes(target).filter(n=>n.className==='row'&&n.children?.some(c=>c.className==='row-actions'));
+  const assertNewlyRevealedFocus=(target,previous,title)=>{
+    const visible=visibleJobs(target);
+    const firstAdded=visible[previous];
+    assert(firstAdded,'first newly revealed row exists');
+    if(title)assert(firstAdded.textContent.includes(title),'correct newly revealed row');
+    assert(document.activeElement===firstAdded,'focus moves to first newly revealed row, not moved button or list container');
+    assert.equal(firstAdded.tabIndex,-1,'focus anchor is programmatic only; keyboard continues to its children');
+    // The row is focused just before its descendants in sequential focus order.
+    const focusable=nodes(firstAdded).slice(1).find(n=>['summary','a','button','input','select','textarea'].includes(n.tagName)&&!n.disabled);
+    assert.equal(focusable?.tagName,'summary');
+    assert.equal(focusable?.textContent,'地点证据与来源','the next natural Tab target belongs to the first new result');
+  };
   assert(confirmedResults().includes('121 个岗位'));
   assert(reviewResults().textContent.includes('121 个'));
   assert(!confirmedResults().includes('Discovery Pagination Confirmed 000'));
   assert(!reviewResults().textContent.includes('Discovery Pagination Review 000'));
   await click('显示更多岗位');
   assert(confirmedResults().includes('Discovery Pagination Confirmed 000'));
+  assertNewlyRevealedFocus(jobResults().children.find(n=>n.tagName==='ul'),120,'Discovery Pagination Confirmed 000');
   assert(!reviewResults().textContent.includes('Discovery Pagination Review 000'),'review list remains independently paginated');
   await click('显示更多待复核岗位');
   assert(reviewResults().textContent.includes('Discovery Pagination Review 000'));
+  assertNewlyRevealedFocus(reviewResults(),120,'Discovery Pagination Review 000');
   assert(!nodes(jobResults()).some(n=>n.tagName==='button'&&n.textContent.startsWith('显示更多')));
   await run('refresh()');
   assert(confirmedResults().includes('Discovery Pagination Confirmed 000'),'refresh retains expanded results');
@@ -588,7 +603,11 @@ async function main(){
   const allRegions=byid('job-filter-route');allRegions.value='';allRegions.handlers.change({target:allRegions});
   assert(jobResults().textContent.includes('匹配 242 个岗位'));
   assert(!jobResults().textContent.includes('Discovery Pagination Confirmed 000'),'changing route restores first page');
-  await click('显示更多岗位');await click('显示更多岗位');
+  await click('显示更多岗位');
+  assertNewlyRevealedFocus(jobResults(),120);
+  assert(nodes(jobResults()).some(n=>n.tagName==='button'&&n.textContent==='显示更多岗位'),'more button remains for a third page');
+  await click('显示更多岗位');
+  assertNewlyRevealedFocus(jobResults(),240);
   assert(jobResults().textContent.includes('Discovery Pagination Confirmed 000'),'all-regions list can expand beyond two pages');
   assert.equal(nodes(jobResults()).filter(n=>n.tagName==='button'&&n.textContent==='存到投递台账').length,242);
   const openFilter=nodes(byid('content')).find(n=>n.tagName==='input'&&n.type==='checkbox');
