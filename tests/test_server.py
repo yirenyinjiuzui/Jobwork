@@ -187,6 +187,37 @@ class API(unittest.TestCase):
                 self.assertEqual(current[field],original)
                 self.assertIn('时区',json.dumps(self.get('/api/history?id='+str(app['id'])),ensure_ascii=False))
 
+    def test_valid_offset_followed_by_description_paste_and_eml(self):
+        for entry in ('paste','eml'):
+            with self.subTest(entry=entry):
+                identity=dict(company='Fictional Video Interview',title='Software Intern',requisition='TZ16-VIDEO-'+entry)
+                app=self.post('/api/application',dict(**identity,status='submitted',submitted_at='2026-11-01T10:00+08:00'))['application']
+                original=self.post('/api/notice/preview',dict(**identity,received_at='2026-11-30T08:00+08:00',
+                    text='Interview invitation. Date/Time: 2026-12-02 14:00 HKT.'))
+                old=self.post('/api/notice/apply',dict(token=original['token'],application_id=app['id']))['application']
+                self.assertEqual(old['interview_at'],'2026-12-02T14:00+08:00')
+                text='Interview rescheduled. Date/Time: 2026-12-03 10:00 GMT+05:30 - video interview.'
+                if entry=='eml':
+                    msg=EmailMessage()
+                    msg['Subject']='Interview rescheduled'
+                    msg['Date']='Mon, 30 Nov 2026 10:00:00 +0800'
+                    msg.set_content('Company: '+identity['company']+'\nRole: '+identity['title']+'\nJob ID: '+identity['requisition']+'\n'+text)
+                    data=dict(eml_base64=b64encode(msg.as_bytes()).decode())
+                else:
+                    data=dict(**identity,received_at='2026-11-30T10:00+08:00',text=text)
+                preview=self.post('/api/notice/preview',data)
+                self.assertEqual(preview['match']['match_id'],app['id'])
+                self.assertEqual(preview['notice']['interview_at'],'2026-12-03T12:30+08:00')
+                self.assertEqual(preview['notice']['date_precision']['interview_at'],'exact')
+                self.assertNotIn('时区偏移格式无效',preview['notice']['notes'])
+                current=next(a for a in self.get('/api/state')['applications'] if a['id']==app['id'])
+                self.assertEqual(current['interview_at'],old['interview_at'])
+                confirmed=self.post('/api/notice/apply',dict(token=preview['token'],application_id=app['id']))['application']
+                self.assertEqual(confirmed['interview_at'],'2026-12-03T12:30+08:00')
+                current=next(a for a in self.get('/api/state')['applications'] if a['id']==app['id'])
+                self.assertEqual(current['interview_at'],confirmed['interview_at'])
+                self.assertEqual(current['date_precision']['interview_at'],'exact')
+
     def test_eml_preview_preserves_estimate(self):
         prior=self.post('/api/application',dict(company='Example Hire',title='Analyst Intern',submitted_at='2026-11-01T10:00+08:00'))['application']
         msg=EmailMessage()

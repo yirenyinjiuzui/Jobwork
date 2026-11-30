@@ -74,7 +74,8 @@ class NoticeTests(unittest.TestCase):
 
     def test_entire_numeric_offset_must_be_valid(self):
         invalid=(' GMT+5.5', ' UTC-3.5', ' UTC+05:30+01:00', ' UTC+05:30extra',
-                 ' UTC+05:30 +01:00', ' UTC+05:30 UTC+01:00', '+05:30extra',
+                 ' UTC+05:30 +01:00', ' UTC+05:30 UTC+01:00', ' UTC+05:30 - 01:00',
+                 ' UTC+05:30 -01:00', ' UTC+05:30 GMT- 03:30', '+05:30extra',
                  '+05:30+01:00', ' GMT+5.50', ' UTC+05:30.5')
         for suffix in invalid:
             with self.subTest(suffix=suffix):
@@ -86,6 +87,9 @@ class NoticeTests(unittest.TestCase):
                                 (' (UTC-03:30).','2026-12-03T21:30+08:00'),
                                 (' UTC+05:30. Please prepare.','2026-12-03T12:30+08:00'),
                                 (' GMT+05:30, please prepare.','2026-12-03T12:30+08:00'),
+                                (' GMT+05:30 - video interview.','2026-12-03T12:30+08:00'),
+                                (' UTC-03:30 - technical discussion.','2026-12-03T21:30+08:00'),
+                                ('+0530 - remote.','2026-12-03T12:30+08:00'),
                                 ('+0530.','2026-12-03T12:30+08:00')):
             with self.subTest(suffix=suffix):
                 notice=self.parse('Online assessment. Deadline: 2026-12-03T10:00'+suffix)

@@ -247,7 +247,12 @@ def _date_hits(line, received):
                 # A full stop at the end of a sentence, parentheses and
                 # ordinary prose separated by whitespace remain valid.
                 suffix = clause[raw.end():]
-                continuation = re.match(r'[\w:+-]|[.,](?=\d)|\s+(?:(?:GMT|UTC)\s*)?[+-]', suffix, re.I)
+                # A spaced dash can introduce ordinary prose, e.g.
+                # "GMT+05:30 - video interview". A second signed number
+                # (even with a separating space) or explicit zone cannot.
+                continuation = re.match(
+                    r'[\w:+-]|[.,](?=\d)|\s+(?:(?:GMT|UTC)\s*[+-]|[+-](?=\S|\s*(?:[\d:+-]|\Z|(?:GMT|UTC)\s*[+-])))',
+                    suffix, re.I)
                 if continuation or not parsed or int(parsed[1]) >= 24 or int(parsed[2] or 0) >= 60:
                     hits.append((m.start(), m.end() + clock.end(), '', 'unknown', '时区偏移格式无效，请手动核对。'))
                     continue
