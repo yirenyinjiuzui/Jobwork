@@ -213,9 +213,15 @@ def _date_hits(line, received):
             remainder = after[clock.end():]
             # Look after the first clock and optional displayed range; the
             # shared offset is usually at the end of a conference invitation.
-            candidate = re.split(r'[;；。]|\.\s|\s,\s', remainder, maxsplit=1)[0][:44]
-            offset = re.search(r'(?:GMT|UTC)\s*([+-])\s*([\d:]*)', candidate, re.I)
-            trailing_offset = re.match(r'\s*([+-])([\d:]*)', candidate)
+            # Keep the complete clause for checking the suffix, rather than
+            # slicing through the middle of an offset. Limit discovery
+            # to the original vicinity of the clock.
+            clause = re.split(r'[;；。]|\.\s|\s,\s', remainder, maxsplit=1)[0]
+            candidate = clause[:44]
+            offset = re.search(r'(?:GMT|UTC)\s*([+-])\s*([\d:]*)', clause, re.I)
+            if offset and offset.start() >= 44:
+                offset = None
+            trailing_offset = re.match(r'\s*([+-])([\d:]*)', clause)
             zone = HKT
             # A range such as 14:00-15:00 is not a UTC offset; only
             # recognise a bare signed offset on an ISO-style timestamp.
@@ -226,7 +232,7 @@ def _date_hits(line, received):
             # in the timestamp (e.g. T10:00-05:30Z or T10:00Z-05:30).
             z_at_start = re.match(r'\s*Z(?![A-Za-z0-9])', candidate, re.I) if iso_clock else None
             numeric_markers = (offset, trailing_offset if iso_clock else None)
-            z_after_offset = any(marker and re.match(r'\s*Z(?![A-Za-z0-9])', candidate[marker.end():], re.I)
+            z_after_offset = any(marker and re.match(r'\s*Z(?![A-Za-z0-9])', clause[marker.end():], re.I)
                                  for marker in numeric_markers)
             offset_after_z = z_at_start and re.match(r'\s*[+-]', candidate[z_at_start.end():])
             if z_after_offset or (z_at_start and raw) or offset_after_z:
@@ -236,7 +242,13 @@ def _date_hits(line, received):
                 # An explicit but invalid offset must never be treated as a
                 # confirmed Hong Kong time. Match the entire numeric token.
                 parsed = re.fullmatch(r'(\d{1,2})(?::?(\d{2}))?' if offset else r'(\d{2}):?(\d{2})', raw[2])
-                if not parsed or int(parsed[1]) >= 24 or int(parsed[2] or 0) >= 60:
+                # Reject a valid-looking prefix followed immediately by
+                # another token, decimal digits, or an additional offset.
+                # A full stop at the end of a sentence, parentheses and
+                # ordinary prose separated by whitespace remain valid.
+                suffix = clause[raw.end():]
+                continuation = re.match(r'[\w:+-]|[.,](?=\d)|\s+(?:(?:GMT|UTC)\s*)?[+-]', suffix, re.I)
+                if continuation or not parsed or int(parsed[1]) >= 24 or int(parsed[2] or 0) >= 60:
                     hits.append((m.start(), m.end() + clock.end(), '', 'unknown', '时区偏移格式无效，请手动核对。'))
                     continue
                 hh, mm = int(parsed[1]), int(parsed[2] or 0)

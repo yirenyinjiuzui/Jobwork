@@ -162,6 +162,31 @@ class API(unittest.TestCase):
             self.assertEqual(after['interview_at'],expected)
             self.assertEqual(after['date_precision']['interview_at'],'exact')
 
+    def test_malformed_timezone_full_token_preserves_saved_dates(self):
+        for index, suffix in enumerate(('GMT+5.5', 'UTC-3.5', 'UTC+05:30+01:00', 'UTC+05:30extra')):
+            with self.subTest(suffix=suffix):
+                field='deadline' if index == 3 else 'interview_at'
+                identity=dict(company='Fictional Full Offset', title='Software Intern', requisition=f'TZ16-FULL-{index}')
+                app=self.post('/api/application',dict(**identity,status='submitted'))['application']
+                data=dict(**identity,received_at='2026-11-30T08:00+08:00')
+                if field == 'interview_at':
+                    old=self.post('/api/notice/preview',dict(**data,text='Interview invitation. Date/Time: 2026-12-02 14:00 HKT.'))
+                    app=self.post('/api/notice/apply',dict(token=old['token'],application_id=app['id']))['application']
+                original=app[field]
+                self.assertEqual(original, '2026-12-02T14:00+08:00' if field=='interview_at' else '')
+                lead='Online assessment. Deadline: ' if field=='deadline' else 'Interview rescheduled. Date/Time: '
+                notice=self.post('/api/notice/preview',dict(**identity,received_at='2026-11-30T10:00+08:00',
+                    text=lead+'2026-12-03 10:00 '+suffix+'.'))
+                self.assertEqual(notice['match']['match_id'],app['id'])
+                self.assertEqual(notice['notice'][field],'')
+                self.assertEqual(notice['notice']['date_precision'][field],'unknown')
+                self.assertIn('时区',notice['notice']['notes'])
+                result=self.post('/api/notice/apply',dict(token=notice['token'],application_id=app['id']))
+                self.assertEqual(result['application'][field],original)
+                current=next(a for a in self.get('/api/state')['applications'] if a['id']==app['id'])
+                self.assertEqual(current[field],original)
+                self.assertIn('时区',json.dumps(self.get('/api/history?id='+str(app['id'])),ensure_ascii=False))
+
     def test_eml_preview_preserves_estimate(self):
         prior=self.post('/api/application',dict(company='Example Hire',title='Analyst Intern',submitted_at='2026-11-01T10:00+08:00'))['application']
         msg=EmailMessage()

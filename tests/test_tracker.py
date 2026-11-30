@@ -72,6 +72,26 @@ class NoticeTests(unittest.TestCase):
                 self.assertEqual(notice['interview_at'],value)
                 self.assertEqual(notice['date_precision']['interview_at'],'exact')
 
+    def test_entire_numeric_offset_must_be_valid(self):
+        invalid=(' GMT+5.5', ' UTC-3.5', ' UTC+05:30+01:00', ' UTC+05:30extra',
+                 ' UTC+05:30 +01:00', ' UTC+05:30 UTC+01:00', '+05:30extra',
+                 '+05:30+01:00', ' GMT+5.50', ' UTC+05:30.5')
+        for suffix in invalid:
+            with self.subTest(suffix=suffix):
+                notice=self.parse('Online assessment. Deadline: 2026-12-03T10:00'+suffix+'.')
+                self.assertEqual(notice['deadline'],'')
+                self.assertEqual(notice['date_precision']['deadline'],'unknown')
+                self.assertIn('时区',notice['notes'])
+        for suffix,expected in ((' GMT+5.', '2026-12-03T13:00+08:00'),
+                                (' (UTC-03:30).','2026-12-03T21:30+08:00'),
+                                (' UTC+05:30. Please prepare.','2026-12-03T12:30+08:00'),
+                                (' GMT+05:30, please prepare.','2026-12-03T12:30+08:00'),
+                                ('+0530.','2026-12-03T12:30+08:00')):
+            with self.subTest(suffix=suffix):
+                notice=self.parse('Online assessment. Deadline: 2026-12-03T10:00'+suffix)
+                self.assertEqual(notice['deadline'],expected)
+                self.assertEqual(notice['date_precision']['deadline'],'exact')
+
     def test_distinguishes_interview_and_reply_due_date(self):
         notice = self.parse('Interview is scheduled for 23 Nov 2026 14:00 HKT. Please reply by 21 Nov 2026 17:00 HKT.')
         self.assertEqual(notice['interview_at'], '2026-11-23T14:00+08:00')
