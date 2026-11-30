@@ -314,11 +314,21 @@ function discovery(){
 function checkMessage(r){
   const results=r?.results||[];
   if(!results.length)return '还没有可检查的招聘来源。请先添加一个。';
-  const errors=results.filter(x=>x.error);
-  const openings=results.reduce((sum,x)=>sum+Number(x.new||0)+Number(x.reopened||0),0);
-  const baseline=results.filter(x=>x.baseline).length;
-  const uncertain=results.reduce((sum,x)=>sum+Number(x.unverified||0),0);
-  return '检查结束：'+(openings?'发现 '+openings+' 个新开或重新开放岗位；':'没有新开或重新开放岗位；')+(baseline?' '+baseline+' 个来源已建立基线；':'')+(uncertain?' 有 '+uncertain+' 项暂不可核实，保留最后状态；':'')+(errors.length?' '+errors.length+' 个来源失败，具体原因见来源列表。':'可在总览查看提醒。');
+  const skipped=results.filter(x=>x.skipped);
+  const errors=results.filter(x=>!x.skipped&&x.error);
+  const completed=results.filter(x=>!x.skipped&&!x.error);
+  const openings=completed.reduce((sum,x)=>sum+Number(x.new||0)+Number(x.reopened||0),0);
+  const baseline=completed.filter(x=>x.baseline).length;
+  const uncertain=completed.reduce((sum,x)=>sum+Number(x.unverified||0),0);
+  const statements=[];
+  if(completed.length)statements.push(openings?'发现 '+openings+' 个新开或重新开放岗位':'已完成的检查未发现新开或重新开放岗位');
+  else statements.push('本次未完成任何来源检查');
+  if(baseline)statements.push(baseline+' 个来源已建立基线');
+  if(uncertain)statements.push('有 '+uncertain+' 项暂不可核实，保留最后状态');
+  if(skipped.length)statements.push(skipped.length+' 个来源已跳过（来源已删除、重建或请求已过期；旧结果未写入）');
+  if(errors.length)statements.push(errors.length+' 个来源失败，具体原因见来源列表');
+  if(completed.length)statements.push('可在总览查看提醒');
+  return '检查结束：'+statements.join('；')+'。';
 }
 function recordSearch(query){
   const normalize=value=>String(value??'').normalize('NFKC').toLowerCase();
