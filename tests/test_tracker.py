@@ -56,6 +56,22 @@ class NoticeTests(unittest.TestCase):
         self.assertFalse(new['interview_at'])
         self.assertEqual(apply_notice(new, apply_notice(old, None))['interview_at'], old['interview_at'])
 
+    def test_numeric_offset_and_z_are_not_combined(self):
+        prefix='Interview rescheduled. Date/Time: 2026-12-03T10:00'
+        for suffix in ('-05:30Z.', '+0530z.', '-05:30 Z.', 'Z-05:30.', 'Z UTC+05:30.', ' GMT+05:30Z.', '+00:00Z.', ':00-05:30Z.', '-05:30Z (UTC-05:30).'):
+            with self.subTest(suffix=suffix):
+                notice=self.parse(prefix+suffix)
+                self.assertFalse(notice['interview_at'])
+                self.assertEqual(notice['date_precision']['interview_at'],'unknown')
+                self.assertIn('数字时区偏移与 UTC 标记 Z 冲突',notice['notes'])
+        for suffix,value in (('-05:30.','2026-12-03T23:30+08:00'),('+0530.','2026-12-03T12:30+08:00'),
+                             ('Z.','2026-12-03T18:00+08:00'),('z.','2026-12-03T18:00+08:00'),
+                             (' GMT+05:30.','2026-12-03T12:30+08:00')):
+            with self.subTest(suffix=suffix):
+                notice=self.parse(prefix+suffix)
+                self.assertEqual(notice['interview_at'],value)
+                self.assertEqual(notice['date_precision']['interview_at'],'exact')
+
     def test_distinguishes_interview_and_reply_due_date(self):
         notice = self.parse('Interview is scheduled for 23 Nov 2026 14:00 HKT. Please reply by 21 Nov 2026 17:00 HKT.')
         self.assertEqual(notice['interview_at'], '2026-11-23T14:00+08:00')

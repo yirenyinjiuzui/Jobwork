@@ -522,6 +522,30 @@ async function main(){
   const ackAfter=(await run("request('/api/state')")).applications.find(a=>a.id===ackApp.id);
   assert.equal(ackAfter.status,'assessment');assert.equal(ackAfter.deadline,ackApp.deadline);assert.equal(ackAfter.next_action,ackApp.next_action);
   console.log('RECEIPT LOOP PASS: pasted ordinary Test Developer acknowledgement previews original text, confirms history only, preserves assessment deadline/action.');
+  const tzApp=(await run("request('/api/application',{company:'Fictional Zone Review',title:'Software Intern',requisition:'TZ16-RECHECK',status:'submitted'})")).application;
+  const tzCurrent=async()=> (await run("request('/api/state')")).applications.find(a=>a.id===tzApp.id);
+  async function tzPreview(textValue,received){
+    await run('refresh()');run(`currentEdit=${tzApp.id};setTab('tracking');render()`);
+    byid('notice-text').value=textValue;byid('notice-company').value=tzApp.company;
+    byid('notice-title').value=tzApp.title;byid('notice-requisition').value=tzApp.requisition;
+    byid('notice-received_at').value=received;await submit('notice-text');
+  }
+  await tzPreview('Interview invitation. Date/Time: 2026-12-02 14:00 HKT.','2026-11-30 08:00');
+  await submit('review-status');const tzOriginal=(await tzCurrent()).interview_at;
+  assert.equal(tzOriginal,'2026-12-02T14:00+08:00');
+  await tzPreview('Interview rescheduled. Date/Time: 2026-12-03T10:00-05:30Z.','2026-11-30 10:00');
+  assert.equal(byid('review-interview_at').value,'');
+  assert(text().includes('数字时区偏移与 UTC 标记 Z 冲突'));
+  assert.equal((await tzCurrent()).interview_at,tzOriginal,'preview has no write');
+  await submit('review-status');assert.equal((await tzCurrent()).interview_at,tzOriginal,'confirmation preserves old slot');
+  assert(byid("status").textContent.includes('数字时区偏移与 UTC 标记 Z 冲突'));
+  await tzPreview('Interview rescheduled. Date/Time: 2026-12-03T10:00-05:30.','2026-11-30 11:00');
+  assert.equal(byid('review-interview_at').value,'2026-12-03 23:30');
+  await submit('review-status');assert.equal((await tzCurrent()).interview_at,'2026-12-03T23:30+08:00');
+  await tzPreview('Interview rescheduled. Date/Time: 2026-12-03T10:00Z.','2026-11-30 12:00');
+  assert.equal(byid('review-interview_at').value,'2026-12-03 18:00');
+  await submit('review-status');assert.equal((await tzCurrent()).interview_at,'2026-12-03T18:00+08:00');
+  console.log('CONFLICTING TIMEZONE UI PASS: warning and blank preview, old slot retained after confirm, valid single offset/Z still confirm.');
   // Large synthetic ledger: the API returns all records, and older rows must remain reachable.
   for(let i=0;i<151;i++)await run(`request('/api/application',{company:'Pagination Fixture',title:'Synthetic pagination ${String(i).padStart(3,'0')}',requisition:'PAGE-${i}',status:'submitted'})`);
   await run('refresh()');run("setTab('tracking');render()");

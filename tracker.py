@@ -219,7 +219,19 @@ def _date_hits(line, received):
             zone = HKT
             # A range such as 14:00-15:00 is not a UTC offset; only
             # recognise a bare signed offset on an ISO-style timestamp.
-            raw = offset or (trailing_offset if after.startswith('T') and not meridiem else None)
+            iso_clock = after[:1].upper() == 'T' and not meridiem
+            raw = offset or (trailing_offset if iso_clock else None)
+            # Z is the complete UTC designator, not a suffix for a numeric
+            # offset. Do not silently prefer either marker when both appear
+            # in the timestamp (e.g. T10:00-05:30Z or T10:00Z-05:30).
+            z_at_start = re.match(r'\s*Z(?![A-Za-z0-9])', candidate, re.I) if iso_clock else None
+            numeric_markers = (offset, trailing_offset if iso_clock else None)
+            z_after_offset = any(marker and re.match(r'\s*Z(?![A-Za-z0-9])', candidate[marker.end():], re.I)
+                                 for marker in numeric_markers)
+            offset_after_z = z_at_start and re.match(r'\s*[+-]', candidate[z_at_start.end():])
+            if z_after_offset or (z_at_start and raw) or offset_after_z:
+                hits.append((m.start(), m.end() + clock.end(), '', 'unknown', '数字时区偏移与 UTC 标记 Z 冲突，请手动核对。'))
+                continue
             if raw:
                 # An explicit but invalid offset must never be treated as a
                 # confirmed Hong Kong time. Match the entire numeric token.
@@ -229,7 +241,7 @@ def _date_hits(line, received):
                     continue
                 hh, mm = int(parsed[1]), int(parsed[2] or 0)
                 zone = timezone(timedelta(hours=hh, minutes=mm) * (1 if raw[1] == '+' else -1))
-            elif re.search(r'\b(?:UTC|GMT)\b', candidate, re.I) or (after.startswith('T') and candidate.startswith('Z')):
+            elif re.search(r'\b(?:UTC|GMT)\b', candidate, re.I) or z_at_start:
                 zone = timezone.utc
             elif re.search(r'\b(?:EST|EDT|PST|PDT|BST|CST|IST|CEST|CET)\b', candidate, re.I):
                 hits.append((m.start(), m.end() + clock.end(), '', 'unknown', '时区缩写不明确，请手动核对。'))
