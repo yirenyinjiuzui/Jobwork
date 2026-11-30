@@ -96,11 +96,11 @@ class WorkbenchServer(ThreadingHTTPServer):
             self.socket.setsockopt(socket.SOL_SOCKET,socket.SO_EXCLUSIVEADDRUSE,1)
         super().server_bind()
 
-    def check(self,id=None):
+    def check(self,id=None,*,include_demo=True):
         if not self.check_lock.acquire(blocking=False):
             raise InputError('已在检查招聘源，请稍后刷新')
         try:
-            return self.store.check_sources(id)
+            return self.store.check_sources(id,include_demo=include_demo)
         finally:
             self.check_lock.release()
 
@@ -331,7 +331,9 @@ def seed_demo(store):
         if db.execute("SELECT value FROM settings WHERE key='seeded'").fetchone():
             return False
         db.execute("INSERT INTO companies(name,name_key,website,career_url,notes) VALUES ('示例科技','示例科技','','','虚构示例，不是真实招聘。') ON CONFLICT(name_key) DO NOTHING")
-        db.execute("INSERT INTO sources(provider,board,company) VALUES ('demo','sample','示例招聘') ON CONFLICT(provider,board) DO NOTHING")
+        source_insert=db.execute("INSERT INTO sources(provider,board,company) VALUES ('demo','sample','示例招聘') ON CONFLICT(provider,board) DO NOTHING")
+        if source_insert.rowcount:
+            store._initialize_source_instance(db,source_insert.lastrowid)
         for title, req, st, days, act in [
             ('AI 应用实习','DEMO-101','assessment',1,'预留 60 分钟完成网测'),
             ('测试开发实习','DEMO-102','interview',3,'准备一个项目和一道 API 测试设计题'),
@@ -379,10 +381,8 @@ def run():
         while not stop.wait(args.interval*60):
             try:
                 # Demo snapshots advance only when the user explicitly checks their source.
-                with store.connect() as db:
-                    ids=[r[0] for r in db.execute("SELECT id FROM sources WHERE enabled=1 AND provider!='demo'")]
-                for id in ids:
-                    server.check(id)
+                # Capture one batch of source instances, not a list of reusable row IDs.
+                server.check(include_demo=False)
             except (ValueError,sqlite3.Error,RuntimeError) as e:
                 print('招聘源自动检查：',e,file=sys.stderr)
     url=f'http://127.0.0.1:{server.server_port}/'
