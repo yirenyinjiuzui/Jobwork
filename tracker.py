@@ -171,6 +171,17 @@ def _identity(text, company, title, requisition):
     return fields
 
 
+def _timezone_continues(suffix):
+    """Distinguish a suffix belonging to a zone token from display prose."""
+    # A dash surrounded by whitespace can introduce an interview duration.
+    # A complete time unit distinguishes this from a second numeric offset.
+    if re.match(r'\s+-\s+\d+(?:[.,]\d+)?(?:\s+|-)(?:minutes?|mins?|hours?|hrs?|seconds?|secs?)\b', suffix, re.I):
+        return False
+    return bool(re.match(
+        r'[\w:+-]|[.,](?=\d)|\s+(?:(?:GMT|UTC)\s*[+-]|[+-](?=\S|\s*(?:[\d:+-]|\Z|(?:GMT|UTC)\s*[+-])))',
+        suffix, re.I))
+
+
 def _date_hits(line, received):
     hits = []
     for exp in _DATES:
@@ -234,7 +245,7 @@ def _date_hits(line, received):
             numeric_markers = (offset, trailing_offset if iso_clock else None)
             z_after_offset = any(marker and re.match(r'\s*Z(?![A-Za-z0-9])', clause[marker.end():], re.I)
                                  for marker in numeric_markers)
-            offset_after_z = z_at_start and re.match(r'\s*[+-]', candidate[z_at_start.end():])
+            offset_after_z = z_at_start and _timezone_continues(clause[z_at_start.end():])
             if z_after_offset or (z_at_start and raw) or offset_after_z:
                 hits.append((m.start(), m.end() + clock.end(), '', 'unknown', '数字时区偏移与 UTC 标记 Z 冲突，请手动核对。'))
                 continue
@@ -247,12 +258,7 @@ def _date_hits(line, received):
                 # A full stop at the end of a sentence, parentheses and
                 # ordinary prose separated by whitespace remain valid.
                 suffix = clause[raw.end():]
-                # A spaced dash can introduce ordinary prose, e.g.
-                # "GMT+05:30 - video interview". A second signed number
-                # (even with a separating space) or explicit zone cannot.
-                continuation = re.match(
-                    r'[\w:+-]|[.,](?=\d)|\s+(?:(?:GMT|UTC)\s*[+-]|[+-](?=\S|\s*(?:[\d:+-]|\Z|(?:GMT|UTC)\s*[+-])))',
-                    suffix, re.I)
+                continuation = _timezone_continues(suffix)
                 if continuation or not parsed or int(parsed[1]) >= 24 or int(parsed[2] or 0) >= 60:
                     hits.append((m.start(), m.end() + clock.end(), '', 'unknown', '时区偏移格式无效，请手动核对。'))
                     continue
