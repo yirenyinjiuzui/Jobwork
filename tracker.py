@@ -253,6 +253,11 @@ def _date_hits(line, received):
             if z_after_offset or (z_at_start and raw) or offset_after_z:
                 hits.append((m.start(), m.end() + clock.end(), '', 'unknown', '数字时区偏移与 UTC 标记 Z 冲突，请手动核对。'))
                 continue
+            # A bare ISO offset and a separate GMT/UTC offset are two
+            # distinct declarations. Never let the named one hide the first.
+            if iso_clock and trailing_offset and offset:
+                hits.append((m.start(), m.end() + clock.end(), '', 'unknown', '存在多个时区偏移，请手动核对。'))
+                continue
             if raw:
                 # An explicit but invalid offset must never be treated as a
                 # confirmed Hong Kong time. Match the entire numeric token.

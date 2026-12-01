@@ -76,6 +76,7 @@ class NoticeTests(unittest.TestCase):
         invalid=(' GMT+5.5', ' UTC-3.5', ' UTC+05:30+01:00', ' UTC+05:30extra',
                  ' UTC+05:30 +01:00', ' UTC+05:30 UTC+01:00', ' UTC+05:30 - 01:00',
                  ' UTC+05:30 -01:00', 'Z -01:00', 'Z - 01:00', 'Z UTC+01:00', ' UTC+05:30 GMT- 03:30', '+05:30extra',
+                 '+05:30 UTC+01:00', ' UTC+01:00 +05:30', '-0330 GMT+02:00', ' UTC+01:00 -0330',
                  ' GMT+05:30 - 0300', ' GMT+05:30 - 30.5', ' GMT+05:30 - 30minextra', 'Z - 01:00',
                  '+05:30+01:00', ' GMT+5.50', ' UTC+05:30.5')
         for suffix in invalid:
