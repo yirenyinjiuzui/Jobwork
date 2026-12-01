@@ -175,7 +175,11 @@ def _timezone_continues(suffix):
     """Distinguish a suffix belonging to a zone token from display prose."""
     # A dash surrounded by whitespace can introduce an interview duration.
     # A complete time unit distinguishes this from a second numeric offset.
-    if re.match(r'\s+-\s+\d+(?:[.,]\d+)?(?:\s+|-)(?:minutes?|mins?|hours?|hrs?|seconds?|secs?)\b', suffix, re.I):
+    if re.match(
+        r'\s+-\s+\d+(?:[.,]\d+)?(?:\s*|-)(?:'
+        r'(?:minutes?|mins?|hours?|hrs?|seconds?|secs?)\b|'
+        r'(?:分钟|小时|秒钟|秒))',
+        suffix, re.I):
         return False
     return bool(re.match(
         r'[\w:+-]|[.,](?=\d)|\s+(?:(?:GMT|UTC)\s*[+-]|[+-](?=\S|\s*(?:[\d:+-]|\Z|(?:GMT|UTC)\s*[+-])))',

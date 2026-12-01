@@ -76,6 +76,7 @@ class NoticeTests(unittest.TestCase):
         invalid=(' GMT+5.5', ' UTC-3.5', ' UTC+05:30+01:00', ' UTC+05:30extra',
                  ' UTC+05:30 +01:00', ' UTC+05:30 UTC+01:00', ' UTC+05:30 - 01:00',
                  ' UTC+05:30 -01:00', 'Z -01:00', 'Z - 01:00', 'Z UTC+01:00', ' UTC+05:30 GMT- 03:30', '+05:30extra',
+                 ' GMT+05:30 - 0300', ' GMT+05:30 - 30.5', ' GMT+05:30 - 30minextra', 'Z - 01:00',
                  '+05:30+01:00', ' GMT+5.50', ' UTC+05:30.5')
         for suffix in invalid:
             with self.subTest(suffix=suffix):
@@ -91,6 +92,10 @@ class NoticeTests(unittest.TestCase):
                                 ('Z - video interview.','2026-12-03T18:00+08:00'),
                                 ('Z - 30 minute video interview.','2026-12-03T18:00+08:00'),
                                 (' GMT+05:30 - 30 minute video interview.','2026-12-03T12:30+08:00'),
+                                (' GMT+05:30 - 30分钟视频面试','2026-12-03T12:30+08:00'),
+                                (' GMT+05:30 - 30min video interview','2026-12-03T12:30+08:00'),
+                                ('Z - 30分钟视频面试','2026-12-03T18:00+08:00'),
+                                ('Z - 30min video interview','2026-12-03T18:00+08:00'),
                                 (' UTC-03:30 - 45-minute technical discussion.','2026-12-03T21:30+08:00'),
                                 (' UTC-03:30 - technical discussion.','2026-12-03T21:30+08:00'),
                                 ('+0530 - remote.','2026-12-03T12:30+08:00'),
