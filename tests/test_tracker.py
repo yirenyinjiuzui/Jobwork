@@ -38,6 +38,74 @@ class NoticeTests(unittest.TestCase):
         self.assertEqual(event['date_precision']['interview_at'], 'exact')
         self.assertEqual(self.parse('Interview invitation\nDate/Time: 2026-11-23T14:00-05:00')['interview_at'], '2026-11-24T03:00+08:00')
 
+    def test_invalid_or_ambiguous_timezone_does_not_invent_a_deadline(self):
+        for value in ('2026-12-01 10:00 GMT+25:00', '2026-12-01 10:00 UTC+05:99',
+                      '2026-12-01T10:00+24:00', '2026-12-01 10:00 UTC+5:3',
+                      '2026-12-01 10:00 pst'):
+            with self.subTest(value=value):
+                notice = self.parse('Online assessment. Deadline: '+value)
+                self.assertFalse(notice['deadline'])
+                self.assertEqual(notice['date_precision']['deadline'], 'unknown')
+                self.assertIn('时区', notice['notes'])
+        valid = self.parse('Online assessment. Deadline: 2026-12-01 10:00 GMT+05:30')
+        self.assertEqual(valid['deadline'], '2026-12-01T12:30+08:00')
+        self.assertEqual(valid['date_precision']['deadline'], 'exact')
+        # An explicitly invalid timezone cannot replace an existing confirmed slot.
+        old = self.parse('Interview invitation. Date/Time: 2026-12-02 14:00 HKT.', '2026-11-17T10:00+08:00')
+        new = self.parse('Interview rescheduled. Date/Time: 2026-12-03 10:00 UTC+25:00')
+        self.assertFalse(new['interview_at'])
+        self.assertEqual(apply_notice(new, apply_notice(old, None))['interview_at'], old['interview_at'])
+
+    def test_numeric_offset_and_z_are_not_combined(self):
+        prefix='Interview rescheduled. Date/Time: 2026-12-03T10:00'
+        for suffix in ('-05:30Z.', '+0530z.', '-05:30 Z.', 'Z-05:30.', 'Z UTC+05:30.', ' GMT+05:30Z.', '+00:00Z.', ':00-05:30Z.', '-05:30Z (UTC-05:30).'):
+            with self.subTest(suffix=suffix):
+                notice=self.parse(prefix+suffix)
+                self.assertFalse(notice['interview_at'])
+                self.assertEqual(notice['date_precision']['interview_at'],'unknown')
+                self.assertIn('数字时区偏移与 UTC 标记 Z 冲突',notice['notes'])
+        for suffix,value in (('-05:30.','2026-12-03T23:30+08:00'),('+0530.','2026-12-03T12:30+08:00'),
+                             ('Z.','2026-12-03T18:00+08:00'),('z.','2026-12-03T18:00+08:00'),
+                             (' GMT+05:30.','2026-12-03T12:30+08:00')):
+            with self.subTest(suffix=suffix):
+                notice=self.parse(prefix+suffix)
+                self.assertEqual(notice['interview_at'],value)
+                self.assertEqual(notice['date_precision']['interview_at'],'exact')
+
+    def test_entire_numeric_offset_must_be_valid(self):
+        invalid=(' GMT+5.5', ' UTC-3.5', ' UTC+05:30+01:00', ' UTC+05:30extra',
+                 ' UTC+05:30 +01:00', ' UTC+05:30 UTC+01:00', ' UTC+05:30 - 01:00',
+                 ' UTC+05:30 -01:00', 'Z -01:00', 'Z - 01:00', 'Z UTC+01:00', ' UTC+05:30 GMT- 03:30', '+05:30extra',
+                 '+05:30 UTC+01:00', ' UTC+01:00 +05:30', '-0330 GMT+02:00', ' UTC+01:00 -0330',
+                 ' GMT+05:30 - 0300', ' GMT+05:30 - 30.5', ' GMT+05:30 - 30minextra', 'Z - 01:00',
+                 '+05:30+01:00', ' GMT+5.50', ' UTC+05:30.5')
+        for suffix in invalid:
+            with self.subTest(suffix=suffix):
+                notice=self.parse('Online assessment. Deadline: 2026-12-03T10:00'+suffix+'.')
+                self.assertEqual(notice['deadline'],'')
+                self.assertEqual(notice['date_precision']['deadline'],'unknown')
+                self.assertIn('时区',notice['notes'])
+        for suffix,expected in ((' GMT+5.', '2026-12-03T13:00+08:00'),
+                                (' (UTC-03:30).','2026-12-03T21:30+08:00'),
+                                (' UTC+05:30. Please prepare.','2026-12-03T12:30+08:00'),
+                                (' GMT+05:30, please prepare.','2026-12-03T12:30+08:00'),
+                                (' GMT+05:30 - video interview.','2026-12-03T12:30+08:00'),
+                                ('Z - video interview.','2026-12-03T18:00+08:00'),
+                                ('Z - 30 minute video interview.','2026-12-03T18:00+08:00'),
+                                (' GMT+05:30 - 30 minute video interview.','2026-12-03T12:30+08:00'),
+                                (' GMT+05:30 - 30分钟视频面试','2026-12-03T12:30+08:00'),
+                                (' GMT+05:30 - 30min video interview','2026-12-03T12:30+08:00'),
+                                ('Z - 30分钟视频面试','2026-12-03T18:00+08:00'),
+                                ('Z - 30min video interview','2026-12-03T18:00+08:00'),
+                                (' UTC-03:30 - 45-minute technical discussion.','2026-12-03T21:30+08:00'),
+                                (' UTC-03:30 - technical discussion.','2026-12-03T21:30+08:00'),
+                                ('+0530 - remote.','2026-12-03T12:30+08:00'),
+                                ('+0530.','2026-12-03T12:30+08:00')):
+            with self.subTest(suffix=suffix):
+                notice=self.parse('Online assessment. Deadline: 2026-12-03T10:00'+suffix)
+                self.assertEqual(notice['deadline'],expected)
+                self.assertEqual(notice['date_precision']['deadline'],'exact')
+
     def test_distinguishes_interview_and_reply_due_date(self):
         notice = self.parse('Interview is scheduled for 23 Nov 2026 14:00 HKT. Please reply by 21 Nov 2026 17:00 HKT.')
         self.assertEqual(notice['interview_at'], '2026-11-23T14:00+08:00')
