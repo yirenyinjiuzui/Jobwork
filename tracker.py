@@ -171,6 +171,21 @@ def _identity(text, company, title, requisition):
     return fields
 
 
+def _timezone_continues(suffix):
+    """Distinguish a suffix belonging to a zone token from display prose."""
+    # A dash surrounded by whitespace can introduce an interview duration.
+    # A complete time unit distinguishes this from a second numeric offset.
+    if re.match(
+        r'\s+-\s+\d+(?:[.,]\d+)?(?:\s*|-)(?:'
+        r'(?:minutes?|mins?|hours?|hrs?|seconds?|secs?)\b|'
+        r'(?:分钟|小时|秒钟|秒))',
+        suffix, re.I):
+        return False
+    return bool(re.match(
+        r'[\w:+-]|[.,](?=\d)|\s+(?:(?:GMT|UTC)\s*[+-]|[+-](?=\S|\s*(?:[\d:+-]|\Z|(?:GMT|UTC)\s*[+-])))',
+        suffix, re.I))
+
+
 def _date_hits(line, received):
     hits = []
     for exp in _DATES:
@@ -213,20 +228,54 @@ def _date_hits(line, received):
             remainder = after[clock.end():]
             # Look after the first clock and optional displayed range; the
             # shared offset is usually at the end of a conference invitation.
-            candidate = re.split(r'[;；。]|\.\s|\s,\s', remainder, maxsplit=1)[0][:44]
-            offset = re.search(r'(?:GMT|UTC)\s*([+-])(\d{1,2})(?::?(\d{2}))?', candidate, re.I)
-            trailing_offset = re.match(r'\s*([+-])(\d{2}):?(\d{2})\b', candidate)
+            # Keep the complete clause for checking the suffix, rather than
+            # slicing through the middle of an offset. Limit discovery
+            # to the original vicinity of the clock.
+            clause = re.split(r'[;；。]|\.\s|\s,\s', remainder, maxsplit=1)[0]
+            candidate = clause[:44]
+            offset = re.search(r'(?:GMT|UTC)\s*([+-])\s*([\d:]*)', clause, re.I)
+            if offset and offset.start() >= 44:
+                offset = None
+            trailing_offset = re.match(r'\s*([+-])([\d:]*)', clause)
             zone = HKT
             # A range such as 14:00-15:00 is not a UTC offset; only
             # recognise a bare signed offset on an ISO-style timestamp.
-            raw = offset or (trailing_offset if after.startswith('T') and not meridiem else None)
+            iso_clock = after[:1].upper() == 'T' and not meridiem
+            raw = offset or (trailing_offset if iso_clock else None)
+            # Z is the complete UTC designator, not a suffix for a numeric
+            # offset. Do not silently prefer either marker when both appear
+            # in the timestamp (e.g. T10:00-05:30Z or T10:00Z-05:30).
+            z_at_start = re.match(r'\s*Z(?![A-Za-z0-9])', candidate, re.I) if iso_clock else None
+            numeric_markers = (offset, trailing_offset if iso_clock else None)
+            z_after_offset = any(marker and re.match(r'\s*Z(?![A-Za-z0-9])', clause[marker.end():], re.I)
+                                 for marker in numeric_markers)
+            offset_after_z = z_at_start and _timezone_continues(clause[z_at_start.end():])
+            if z_after_offset or (z_at_start and raw) or offset_after_z:
+                hits.append((m.start(), m.end() + clock.end(), '', 'unknown', '数字时区偏移与 UTC 标记 Z 冲突，请手动核对。'))
+                continue
+            # A bare ISO offset and a separate GMT/UTC offset are two
+            # distinct declarations. Never let the named one hide the first.
+            if iso_clock and trailing_offset and offset:
+                hits.append((m.start(), m.end() + clock.end(), '', 'unknown', '存在多个时区偏移，请手动核对。'))
+                continue
             if raw:
-                hh, mm = int(raw[2]), int(raw[3] or 0)
-                if hh < 24 and mm < 60:
-                    zone = timezone(timedelta(hours=hh, minutes=mm) * (1 if raw[1] == '+' else -1))
-            elif re.search(r'\b(?:UTC|GMT)\b', candidate, re.I) or (after.startswith('T') and candidate.startswith('Z')):
+                # An explicit but invalid offset must never be treated as a
+                # confirmed Hong Kong time. Match the entire numeric token.
+                parsed = re.fullmatch(r'(\d{1,2})(?::?(\d{2}))?' if offset else r'(\d{2}):?(\d{2})', raw[2])
+                # Reject a valid-looking prefix followed immediately by
+                # another token, decimal digits, or an additional offset.
+                # A full stop at the end of a sentence, parentheses and
+                # ordinary prose separated by whitespace remain valid.
+                suffix = clause[raw.end():]
+                continuation = _timezone_continues(suffix)
+                if continuation or not parsed or int(parsed[1]) >= 24 or int(parsed[2] or 0) >= 60:
+                    hits.append((m.start(), m.end() + clock.end(), '', 'unknown', '时区偏移格式无效，请手动核对。'))
+                    continue
+                hh, mm = int(parsed[1]), int(parsed[2] or 0)
+                zone = timezone(timedelta(hours=hh, minutes=mm) * (1 if raw[1] == '+' else -1))
+            elif re.search(r'\b(?:UTC|GMT)\b', candidate, re.I) or z_at_start:
                 zone = timezone.utc
-            elif re.search(r'\b(?:EST|EDT|PST|PDT|BST|CST|IST|CEST|CET)\b', candidate):
+            elif re.search(r'\b(?:EST|EDT|PST|PDT|BST|CST|IST|CEST|CET)\b', candidate, re.I):
                 hits.append((m.start(), m.end() + clock.end(), '', 'unknown', '时区缩写不明确，请手动核对。'))
                 continue
             elif not re.search(r'HKT|香港|北京|北京时间|北京時間|GMT\+8|UTC\+8|SGT', candidate, re.I):

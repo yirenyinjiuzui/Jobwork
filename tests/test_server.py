@@ -126,6 +126,116 @@ class API(unittest.TestCase):
         history=self.get(f'/api/history?id={app["id"]}')
         self.assertEqual([x['applied'] for x in history],[0,1])
 
+    def test_conflicting_timezone_preview_and_confirmation_preserve_original_slot(self):
+        identity=dict(company='Fictional Zone Check',title='Software Intern',requisition='TZ16-RECHECK')
+        app=self.post('/api/application',dict(**identity,status='submitted',submitted_at='2026-11-01T10:00+08:00'))['application']
+        data=dict(**identity,received_at='2026-11-30T08:00+08:00')
+        original=self.post('/api/notice/preview',dict(**data,text='Interview invitation. Date/Time: 2026-12-02 14:00 HKT.'))
+        first=self.post('/api/notice/apply',dict(token=original['token'],application_id=app['id']))['application']
+        self.assertEqual(first['interview_at'],'2026-12-02T14:00+08:00')
+        later={**data,'received_at':'2026-11-30T10:00+08:00'}
+        preview=self.post('/api/notice/preview',dict(**later,text='Interview rescheduled. Date/Time: 2026-12-03T10:00-05:30Z.'))
+        self.assertEqual(preview['match']['match_id'],app['id'])
+        self.assertEqual(preview['notice']['interview_at'],'')
+        self.assertEqual(preview['notice']['date_precision']['interview_at'],'unknown')
+        self.assertIn('时区',preview['notice']['notes'])
+        self.assertEqual(next(a for a in self.get('/api/state')['applications'] if a['id']==app['id'])['interview_at'],first['interview_at'])
+        result=self.post('/api/notice/apply',dict(token=preview['token'],application_id=app['id']))
+        self.assertEqual(result['application']['interview_at'],first['interview_at'])
+        self.assertEqual(next(a for a in self.get('/api/state')['applications'] if a['id']==app['id'])['interview_at'],first['interview_at'])
+        self.assertEqual(result['application']['date_precision']['interview_at'],first['date_precision']['interview_at'])
+        history=self.get('/api/history?id='+str(app['id']))
+        self.assertIn('时区',json.dumps(history,ensure_ascii=False))
+        msg=EmailMessage()
+        msg['Subject']='Interview rescheduled'
+        msg['Date']='Mon, 30 Nov 2026 11:00:00 +0800'
+        msg.set_content('Company: '+identity['company']+'\nRole: '+identity['title']+'\nJob ID: '+identity['requisition']+'\nInterview rescheduled. Date/Time: 2026-12-03T10:00-05:30Z.')
+        mail=self.post('/api/notice/preview',dict(eml_base64=b64encode(msg.as_bytes()).decode()))
+        self.assertEqual(mail['notice']['interview_at'],'')
+        self.assertEqual(mail['notice']['date_precision']['interview_at'],'unknown')
+        self.assertIn('时区',mail['notice']['notes'])
+        for j,(suffix,expected) in enumerate((('-05:30','2026-12-03T23:30+08:00'),('Z','2026-12-03T18:00+08:00')),start=12):
+            p=self.post('/api/notice/preview',{**data,'text':'Interview rescheduled. Date/Time: 2026-12-03T10:00'+suffix+'.','received_at':f'2026-11-30T{j}:00+08:00'})
+            self.assertEqual(p['notice']['interview_at'],expected)
+            self.assertEqual(p['notice']['date_precision']['interview_at'],'exact')
+            after=self.post('/api/notice/apply',dict(token=p['token'],application_id=app['id']))['application']
+            self.assertEqual(after['interview_at'],expected)
+            self.assertEqual(after['date_precision']['interview_at'],'exact')
+
+    def test_malformed_timezone_full_token_preserves_saved_dates(self):
+        for index, suffix in enumerate(('GMT+5.5', 'UTC-3.5', 'UTC+05:30+01:00', 'UTC+05:30extra')):
+            with self.subTest(suffix=suffix):
+                field='deadline' if index == 3 else 'interview_at'
+                identity=dict(company='Fictional Full Offset', title='Software Intern', requisition=f'TZ16-FULL-{index}')
+                app=self.post('/api/application',dict(**identity,status='submitted'))['application']
+                data=dict(**identity,received_at='2026-11-30T08:00+08:00')
+                if field == 'interview_at':
+                    old=self.post('/api/notice/preview',dict(**data,text='Interview invitation. Date/Time: 2026-12-02 14:00 HKT.'))
+                    app=self.post('/api/notice/apply',dict(token=old['token'],application_id=app['id']))['application']
+                original=app[field]
+                self.assertEqual(original, '2026-12-02T14:00+08:00' if field=='interview_at' else '')
+                lead='Online assessment. Deadline: ' if field=='deadline' else 'Interview rescheduled. Date/Time: '
+                notice=self.post('/api/notice/preview',dict(**identity,received_at='2026-11-30T10:00+08:00',
+                    text=lead+'2026-12-03 10:00 '+suffix+'.'))
+                self.assertEqual(notice['match']['match_id'],app['id'])
+                self.assertEqual(notice['notice'][field],'')
+                self.assertEqual(notice['notice']['date_precision'][field],'unknown')
+                self.assertIn('时区',notice['notice']['notes'])
+                result=self.post('/api/notice/apply',dict(token=notice['token'],application_id=app['id']))
+                self.assertEqual(result['application'][field],original)
+                current=next(a for a in self.get('/api/state')['applications'] if a['id']==app['id'])
+                self.assertEqual(current[field],original)
+                self.assertIn('时区',json.dumps(self.get('/api/history?id='+str(app['id'])),ensure_ascii=False))
+
+    def test_valid_offset_followed_by_description_paste_and_eml(self):
+        cases=(
+            ('2026-12-03 10:00 GMT+05:30 - video interview.', '2026-12-03T12:30+08:00'),
+            ('2026-12-03T10:00Z - video interview.', '2026-12-03T18:00+08:00'),
+            ('2026-12-03 10:00 GMT+05:30 - 30 minute video interview.', '2026-12-03T12:30+08:00'),
+            ('2026-12-03 10:00 GMT+05:30 - 30分钟视频面试', '2026-12-03T12:30+08:00'),
+            ('2026-12-03 10:00 GMT+05:30 - 30min video interview', '2026-12-03T12:30+08:00'),
+            ('2026-12-03 10:00 GMT+05:30 - 0300', ''),
+            ('2026-12-03 10:00 GMT+05:30 -01:00.', ''),
+            ('2026-12-03 10:00 GMT+05:30 UTC+01:00.', ''),
+            ('2026-12-03T10:00+05:30 UTC+01:00', ''),
+            ('2026-12-03T10:00 UTC+01:00 +05:30', ''),
+            ('2026-12-03T10:00+05:30', '2026-12-03T12:30+08:00'),
+            ('2026-12-03T10:00 UTC+01:00', '2026-12-03T17:00+08:00'),
+        )
+        for index,(stamp,expected) in enumerate(cases):
+            for entry in ('paste','eml'):
+                with self.subTest(entry=entry,stamp=stamp):
+                    identity=dict(company='Fictional Video Interview',title='Software Intern',requisition=f'TZ16-VIDEO-{index}-{entry}')
+                    app=self.post('/api/application',dict(**identity,status='submitted',submitted_at='2026-11-01T10:00+08:00'))['application']
+                    original=self.post('/api/notice/preview',dict(**identity,received_at='2026-11-30T08:00+08:00',
+                        text='Interview invitation. Date/Time: 2026-12-02 14:00 HKT.'))
+                    old=self.post('/api/notice/apply',dict(token=original['token'],application_id=app['id']))['application']
+                    self.assertEqual(old['interview_at'],'2026-12-02T14:00+08:00')
+                    text='Interview rescheduled. Date/Time: '+stamp
+                    if entry=='eml':
+                        msg=EmailMessage()
+                        msg['Subject']='Interview rescheduled'
+                        msg['Date']='Mon, 30 Nov 2026 10:00:00 +0800'
+                        msg.set_content('Company: '+identity['company']+'\nRole: '+identity['title']+'\nJob ID: '+identity['requisition']+'\n'+text)
+                        data=dict(eml_base64=b64encode(msg.as_bytes()).decode())
+                    else:
+                        data=dict(**identity,received_at='2026-11-30T10:00+08:00',text=text)
+                    preview=self.post('/api/notice/preview',data)
+                    self.assertEqual(preview['match']['match_id'],app['id'])
+                    self.assertEqual(preview['notice']['interview_at'],expected)
+                    self.assertEqual(preview['notice']['date_precision']['interview_at'],'exact' if expected else 'unknown')
+                    if expected:
+                        self.assertNotIn('时区',preview['notice']['notes'])
+                    else:
+                        self.assertIn('时区',preview['notice']['notes'])
+                    current=next(a for a in self.get('/api/state')['applications'] if a['id']==app['id'])
+                    self.assertEqual(current['interview_at'],old['interview_at'])
+                    confirmed=self.post('/api/notice/apply',dict(token=preview['token'],application_id=app['id']))['application']
+                    self.assertEqual(confirmed['interview_at'],expected or old['interview_at'])
+                    current=next(a for a in self.get('/api/state')['applications'] if a['id']==app['id'])
+                    self.assertEqual(current['interview_at'],confirmed['interview_at'])
+                    self.assertEqual(current['date_precision']['interview_at'],'exact')
+
     def test_eml_preview_preserves_estimate(self):
         prior=self.post('/api/application',dict(company='Example Hire',title='Analyst Intern',submitted_at='2026-11-01T10:00+08:00'))['application']
         msg=EmailMessage()
