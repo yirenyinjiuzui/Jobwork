@@ -446,25 +446,32 @@ function tracking(){
     node('div','grid stack',editor,noticeCard(a)),
     card('全部投递',node('div','inline',searchField,filterField,viewPicker),holder)];
 }
-function renderApplications(target){
+function renderApplications(target,revealFrom=null){
   const rows=state.applications.filter(a=>!statusFilter||a.status===statusFilter).filter(recordSearch(search));
   const visible=rows.slice(0,applicationLimit);
   target.replaceChildren(shortMeta('匹配 '+rows.length+' 条记录'+(visible.length<rows.length?' · 已显示 '+visible.length+' 条':'')));
   if(!rows.length){target.append(empty('暂无匹配的投递。先建立一条投递记录，或导入模拟数据。'));return;}
   if(applicationView==='board')target.append(applicationBoard(visible,target));
-  else target.append(list(visible.map(a=>row([node('strong','',a.title),' ',badge(statusName(a.status),a.status),
+  else target.append(list(visible.map(a=>{const item=row([node('strong','',a.title),' ',badge(statusName(a.status),a.status),
     shortMeta(a.company,a.location,a.requisition?'编号 '+a.requisition:null,a.resume_label?'简历 '+a.resume_label:null),
     a.assessment_tasks?.length?details('各测评状态',list(a.assessment_tasks.map(t=>paragraph(t.id+'：'+(t.completed?'已完成，等待结果':'待完成')+(t.deadline?' · '+t.deadline+' · '+(t.precision==='estimated'?'估算':'原记录时间'):''),'meta')))):null,
     shortMeta(a.next_action,deadlineStamp(a),stamp(a,'interview_at','面试'))],
-    link('来源',a.source_url,'btn small'),calendarLink(a),editApplicationButton(a)))));
+    link('来源',a.source_url,'btn small'),calendarLink(a),editApplicationButton(a));
+    item.id='application-row-'+a.id;return item;})));
   if(visible.length<rows.length){
     const more=btn('显示更多投递',()=>{
       applicationLimit+=applicationPageSize;
-      renderApplications(target);
-      (qs('#application-more',target)||target).focus({preventScroll:true});
+      renderApplications(target,visible.length);
     },'small');
     more.id='application-more';
     target.append(node('div','actions',more));
+  }
+  if(revealFrom!==null){
+    const added=visible.slice(revealFrom);
+    // Board groups reorder records; choose the first added item in actual column/tab order.
+    const first=applicationView==='board'?Object.keys(statusLabels).map(status=>added.find(a=>a.status===status)).find(Boolean):added[0];
+    const item=first&&qs('#application-row-'+first.id,target);
+    if(item){item.tabIndex=-1;item.focus();}
   }
 }
 function editApplicationButton(a){
@@ -502,10 +509,11 @@ function applicationBoard(applications,target){
       },'small');
       update.disabled=true;
       select.addEventListener('change',()=>{update.disabled=select.value===a.status;});
-      return node('li','board-item',node('strong','board-title',a.title),shortMeta(a.company,a.location,a.requisition,a.resume_label?'简历 '+a.resume_label:null),
+      const item=node('li','board-item',node('strong','board-title',a.title),shortMeta(a.company,a.location,a.requisition,a.resume_label?'简历 '+a.resume_label:null),
         a.assessment_tasks?.length?details('各测评状态',list(a.assessment_tasks.map(t=>paragraph(t.id+'：'+(t.completed?'已完成，等待结果':'待完成')+(t.deadline?' · '+t.deadline+' · '+(t.precision==='estimated'?'估算':'原记录时间'):''),'meta')))):null,
     shortMeta(a.next_action,deadlineStamp(a),stamp(a,'interview_at','面试')),
         node('div','actions',editApplicationButton(a),calendarLink(a)),node('div','board-update',changeStatus,update));
+      item.id='application-row-'+a.id;return item;
     })):paragraph('暂无记录','board-empty'));
     run.setAttribute('aria-labelledby',title.id);return run;
   }));
