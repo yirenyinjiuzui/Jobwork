@@ -567,6 +567,9 @@ async function main(){
   assert(!pageResults().textContent.includes('Synthetic pagination 000'));
   await click('显示更多投递');
   assert(pageResults().textContent.includes('Synthetic pagination 000'),'oldest matching application is reachable');
+  assert.equal(document.activeElement.tagName,'li','final batch should focus its first newly revealed application, not the list container');
+  assert(document.activeElement.textContent.includes('Synthetic pagination 000'));
+  assert.equal(document.activeElement.tabIndex,-1);
   assert(!nodes(pageResults()).some(n=>n.tagName==='button'&&n.textContent==='显示更多投递'));
   await click('看板');
   assert(pageResults().textContent.includes('Synthetic pagination 000'),'expanded view is retained on switching');
@@ -578,9 +581,32 @@ async function main(){
   await click('显示更多投递');
   assert(pageResults().textContent.includes('Synthetic pagination 000'),'board can load the remaining records');
   assert.equal(nodes(pageResults()).filter(n=>n.className==='board-item').length,151);
+  assert.equal(document.activeElement.className,'board-item');
+  assert(document.activeElement.textContent.includes('Synthetic pagination 000'));
+  assert.equal(document.activeElement.tabIndex,-1);
   pageSearch.value='PAGE-0';pageSearch.handlers.input({target:pageSearch});
   assert(pageResults().textContent.includes('匹配 1 条记录'));
   assert(!nodes(pageResults()).some(n=>n.tagName==='button'&&n.textContent==='显示更多投递'));
+  // A first expansion with another batch still hidden must focus the new row,
+  // and the board must choose the first new item in column order, not API order.
+  for(let i=151;i<301;i++)await run(`request('/api/application',{company:'Pagination Fixture',title:'Synthetic pagination ${String(i).padStart(3,'0')}',requisition:'PAGE-${i}',status:'submitted'})`);
+  await run('refresh()');run("statusFilter='';search='Pagination Fixture';applicationLimit=150;applicationView='list';render()");
+  const currentPageRows=()=>run("state.applications.filter(recordSearch(search))");
+  const listed=currentPageRows();
+  await click('显示更多投递');
+  assert.equal(document.activeElement.id,'application-row-'+listed[150].id);
+  assert(nodes(pageResults()).some(n=>n.id==='application-more'),'another batch remains available');
+  await click('显示更多投递');
+  assert.equal(document.activeElement.id,'application-row-'+listed[300].id);
+  // Interleave statuses without changing record order, isolating board column ordering.
+  run(`state.applications=state.applications.map(a=>a.id===${listed[152].id}?{...a,status:'saved'}:a);applicationLimit=150;applicationView='board';render()`);
+  const boardBatch=currentPageRows().slice(150,300);
+  const firstInColumn=boardBatch.find(a=>a.status==='saved');
+  assert(firstInColumn&&firstInColumn.id!==boardBatch[0].id);
+  await click('显示更多投递');
+  assert.equal(document.activeElement.id,'application-row-'+firstInColumn.id);
+  assert.equal(document.activeElement.tabIndex,-1);
+  await run('refresh()');
   // Large discovery result sets: both the main and the location-review lists remain reachable.
   for(const confirmed of [true,false]){
     for(let i=0;i<121;i++){
