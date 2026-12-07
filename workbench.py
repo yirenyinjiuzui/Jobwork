@@ -779,4 +779,4 @@ def prioritize(apps, clock=None):
         # Keep still-actionable items ahead of expired items.
         group=2 if due and due<now_hk else 1 if due is None else 0
         ranked.append((group,epoch,row['id'],{**row,'reason':f'{label} · {suffix}'}))
-    return [v[-1] for v in sorted(ranked)[:3]]
+    return [v[-1] for v in sorted(ranked)]
