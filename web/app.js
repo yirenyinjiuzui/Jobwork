@@ -217,11 +217,17 @@ function deadlineStamp(a){return a.status==='interview'?stamp(a,'interview_reply
 function calendarContents(a){
   const l=calendarLink(a);return l?[l,paragraph('导出 .ics 文件，不自动同步。','subtle')]:[];
 }
+function hasCalendarDates(a){
+  return /^[1-9]\d*$/.test(String(a.id))&&Boolean((['saved','assessment','offer'].includes(a.status)&&a.deadline)||(a.status==='interview'&&(a.interview_at||a.interview_reply_by)));
+}
 function calendarLink(a){
-  if(!/^[1-9]\d*$/.test(String(a.id)))return null;
-  if(!((['saved','assessment','offer'].includes(a.status)&&a.deadline)||(a.status==='interview'&&(a.interview_at||a.interview_reply_by))))return null;
+  if(!hasCalendarDates(a))return null;
   const l=link('导出日历 (.ics)','/api/calendar?id='+encodeURIComponent(a.id),'btn small');
   l.removeAttribute('target');l.title='下载文件，不自动同步日历';return l;
+}
+function bulkCalendarLink(){
+  const l=link('导出全部日程 (.ics)','/api/calendar/all','btn small');
+  l.removeAttribute('target');return l;
 }
 async function enableDesktopAlerts(){
   const granted=Notification.permission==='granted' ? 'granted' : await Notification.requestPermission();
@@ -444,7 +450,7 @@ function tracking(){
   editor.id='editor';
   return [head('工作台 / 03','投递追踪','区分每个岗位的状态，改期和延期留在同一条时间线。',[btn('+ 新增记录',()=>{currentEdit=null;render();qs('#editor')?.scrollIntoView();qs('#app-company')?.focus({preventScroll:true});},'primary'),link('导出投递 CSV','/api/export','btn')]),
     node('div','grid stack',editor,noticeCard(a)),
-    card('全部投递',node('div','inline',searchField,filterField,viewPicker),holder)];
+    card('全部投递',node('div','inline',searchField,filterField,viewPicker),state.applications.some(hasCalendarDates)?node('div','actions',bulkCalendarLink(),paragraph('包含全部仍有日程的记录（含过去日期），不受列表筛选影响；仅下载，不自动同步。','subtle')):null,holder)];
 }
 function renderApplications(target,revealFrom=null){
   const rows=state.applications.filter(a=>!statusFilter||a.status===statusFilter).filter(recordSearch(search));

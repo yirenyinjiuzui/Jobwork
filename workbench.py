@@ -555,6 +555,10 @@ class Store:
             else:
                 db.execute('UPDATE notifications SET read=1 WHERE id=?',(int(id),))
 
+    def calendar_rows(self):
+        with self.connect() as db:
+            return self.rows(db,'SELECT * FROM applications ORDER BY id'), db.execute("SELECT value FROM settings WHERE key='calendar_id'").fetchone()[0]
+
     def calendar_row(self,id):
         with self.connect() as db:
             return self.record(db,'applications',id), db.execute("SELECT value FROM settings WHERE key='calendar_id'").fetchone()[0]
