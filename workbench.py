@@ -752,11 +752,17 @@ class Store:
                 candidates.discard(pos)
                 similar=[jobs[i]['id'] for i in sorted(candidates)[:8]]
                 job['identity_review']=('相似岗位或编号重复，已分别保留；请核对来源和职责后分别记录。相关条目：'+', '.join(map(str,similar[:8]))) if similar else ''
+            # Keep recent notifications for desktop polling. Include a bounded
+            # separate page of older unread notifications so they cannot vanish.
+            recent=self.rows(db,'SELECT * FROM notifications ORDER BY id DESC LIMIT 250')
+            older_unread=self.rows(db,'SELECT * FROM notifications WHERE read=0 AND id<? ORDER BY id DESC LIMIT 250',
+                                   (recent[-1]['id'],)) if recent else []
+            unread_count=db.execute('SELECT COUNT(*) FROM notifications WHERE read=0').fetchone()[0]
             return dict(applications=apps,today=prioritize(apps),**profile,
                 companies=self.rows(db,'SELECT * FROM companies ORDER BY name'),
                 sources=self.rows(db,'SELECT * FROM sources ORDER BY id'),
                 jobs=jobs,
-                notifications=self.rows(db,'SELECT * FROM notifications ORDER BY id DESC LIMIT 250'))
+                notifications=recent,older_unread_notifications=older_unread,unread_notification_count=unread_count)
 
 def prioritize(apps, clock=None):
     now_hk=clock or datetime.now(HK)
