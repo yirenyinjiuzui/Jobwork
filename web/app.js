@@ -10,6 +10,7 @@ const providerLabels = {greenhouse:'Greenhouse', greenhouse_eu:'Greenhouse 欧�
 const emptyState = () => ({applications:[],companies:[],sources:[],jobs:[],notifications:[],today:[],profile:{}});
 let pendingActions=0, pollActive=false, desktopAlerts=false;
 let captureDraft=null, applicationView='list';
+let companySearch='', sourceSearch='';
 const applicationPageSize=150;
 let applicationLimit=applicationPageSize;
 const jobPageSize=120;
@@ -281,8 +282,23 @@ function discovery(){
     field('source','provider','招聘来源',{kind:'select',value:source.provider||'greenhouse',options:Object.entries(providerLabels)}),
     field('source','board','公开招聘站标识',{value:source.board,required:true,full:true,placeholder:'例如：jobs.lever.co/示例 中的「示例」',hint:'支持 Greenhouse、Lever、Ashby、SmartRecruiters。只填网址中的公司标识，演示来源填 sample。'})),
     f=>{const d=actualData(f);if(source.id)d.id=source.id;return mutate('/api/source',d,'招聘来源已保存。',()=>{sourceEdit=null;});},source.id?'保存来源':'添加来源',source.id?[btn('取消编辑',()=>{sourceEdit=null;render();})]:[]);
-  const companyRows=state.companies.map(c=>row([node('strong','',c.name),c.notes?paragraph(c.notes,'meta'):null],link('招聘官网',c.career_url,'btn small'),link('公司官网',c.website,'btn small'),btn('编辑',()=>{companyEdit=c.id;render();qs('#company-name')?.focus();},'small')));
-  const sourceRows=state.sources.map(s=>row([node('strong','',s.company),' ',badge(providerLabels[s.provider]||s.provider),shortMeta(s.board,s.last_checked?'上次检查 '+niceDate(s.last_checked):'未检查'),s.last_error?paragraph(s.last_error,'meta'):null],btn('检查',()=>mutate('/api/source/check',{id:s.id},r=>checkMessage(r)),'small'),btn('编辑',()=>{sourceEdit=s.id;render();qs('#source-company')?.focus();},'small'),btn('移除',()=>{if(window.confirm('移除该招聘来源？'))return mutate('/api/source/delete',{id:s.id},'已移除来源。',()=>{if(equalId(sourceEdit,s.id))sourceEdit=null;});},'small')));
+  const companyHolder=node('div');companyHolder.id='company-results';
+  const sourceHolder=node('div');sourceHolder.id='source-results';
+  const companyFilter=field('company-filter','search','搜索公司',{kind:'search',value:companySearch,placeholder:'公司名、备注或网址'});
+  const sourceFilter=field('source-filter','search','搜索来源',{kind:'search',value:sourceSearch,placeholder:'公司、来源类型或标识'});
+  const renderCompanies=()=>{
+    const matches=state.companies.filter(c=>matchesFields(companySearch,[c.name,c.notes,c.website,c.career_url]));
+    const companyRows=matches.map(c=>row([node('strong','',c.name),c.notes?paragraph(c.notes,'meta'):null],link('招聘官网',c.career_url,'btn small'),link('公司官网',c.website,'btn small'),btn('编辑',()=>{companyEdit=c.id;render();qs('#company-name')?.focus();},'small')));
+    companyHolder.replaceChildren(shortMeta('匹配 '+matches.length+' / '+state.companies.length+' 家公司'),companyRows.length?list(companyRows):empty(state.companies.length?'没有匹配的公司。':'还没有目标公司。'));
+  };
+  const renderSources=()=>{
+    const matches=state.sources.filter(s=>matchesFields(sourceSearch,[s.company,s.provider,providerLabels[s.provider],s.board]));
+    const sourceRows=matches.map(s=>row([node('strong','',s.company),' ',badge(providerLabels[s.provider]||s.provider),shortMeta(s.board,s.last_checked?'上次检查 '+niceDate(s.last_checked):'未检查'),s.last_error?paragraph(s.last_error,'meta'):null],btn('检查',()=>mutate('/api/source/check',{id:s.id},r=>checkMessage(r)),'small'),btn('编辑',()=>{sourceEdit=s.id;render();qs('#source-company')?.focus();},'small'),btn('移除',()=>{if(window.confirm('移除该招聘来源？'))return mutate('/api/source/delete',{id:s.id},'已移除来源。',()=>{if(equalId(sourceEdit,s.id))sourceEdit=null;});},'small')));
+    sourceHolder.replaceChildren(shortMeta('匹配 '+matches.length+' / '+state.sources.length+' 个来源'),sourceRows.length?list(sourceRows):empty(state.sources.length?'没有匹配的招聘来源。':'添加来源后再点「检查」。'));
+  };
+  qs('input',companyFilter).addEventListener('input',e=>{companySearch=e.target.value;renderCompanies();});
+  qs('input',sourceFilter).addEventListener('input',e=>{sourceSearch=e.target.value;renderSources();});
+  renderCompanies();renderSources();
   const draft=captureDraft||{};
   const manual=form(node('div','fields',
     field('job','company','公司',{value:draft.company,required:true}),
@@ -308,7 +324,7 @@ function discovery(){
   const only=node('input');only.type='checkbox';only.checked=openOnly;only.addEventListener('change',()=>{openOnly=only.checked;resetJobLimits();renderJobs(jobHolder);});
   const jobHolder=node('div');jobHolder.id='job-results';renderJobs(jobHolder);
   return [head('工作台 / 02','公司与岗位','收藏招聘入口，监测公开职位，把值得投的岗位放进台账。',[btn('检查全部招聘源',()=>mutate('/api/source/check',{},r=>checkMessage(r)),'primary')]),
-    node('div','grid equal stack',card('目标公司',paragraph('添加公司官网和校招入口。','meta'),companyForm,companyRows.length?list(companyRows):empty('还没有目标公司。')),card('招聘来源',paragraph('仅检查公开招聘接口，不登录、不绕过站点限制。','meta'),sourceForm,sourceRows.length?list(sourceRows):empty('添加来源后再点「检查」。'))),
+    node('div','grid equal stack',card('目标公司',paragraph('添加公司官网和校招入口。','meta'),companyForm,companyFilter,companyHolder),card('招聘来源',paragraph('仅检查公开招聘接口，不登录、不绕过站点限制。','meta'),sourceForm,sourceFilter,sourceHolder)),
     card('可投岗位',paragraph('公开招聘接口不一定提供毕业或到岗条件；职位详情和资格以原始入口为准。','meta'),node('div','inline',routeField,searchField,node('label','check',only,'只看开放岗位')),jobHolder,manualDetails)];
 }
 function checkMessage(r){
@@ -329,6 +345,12 @@ function checkMessage(r){
   if(errors.length)statements.push(errors.length+' 个来源失败，具体原因见来源列表');
   if(completed.length)statements.push('可在总览查看提醒');
   return '检查结束：'+statements.join('；')+'。';
+}
+function matchesFields(query,values){
+  const normalize=value=>String(value??'').normalize('NFKC').toLowerCase();
+  const terms=normalize(query).trim().split(/\s+/).filter(Boolean);
+  const fields=values.map(normalize);
+  return terms.every(term=>fields.some(value=>value.includes(term)));
 }
 function recordSearch(query){
   const normalize=value=>String(value??'').normalize('NFKC').toLowerCase();
