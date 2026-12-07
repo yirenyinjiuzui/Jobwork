@@ -156,9 +156,18 @@ async function main(){
   assert(searchApps('自动化 JR-2234').includes('匹配 0 条记录'),'status filter still applies');
   statusInput.value='interview';statusInput.handlers.change({target:statusInput});
   assert(searchApps('JR-2234 测试公司').includes('匹配 1 条记录'));
+  const filteredCSV=nodes(root).find(n=>n.tagName==='a'&&n.textContent==='导出筛选结果 CSV（1 条）');
+  assert(filteredCSV,'filtered export available when search and status match');
+  const filteredResponse=await fetch(filteredCSV.href);
+  assert(filteredResponse.ok);
+  const filteredText=await filteredResponse.text();
+  assert(filteredText.includes('JR-2234'));
+  assert.equal(filteredText.trim().split(/\r?\n/).length,2);
+
   await click('看板');
   assert(byid('application-results').textContent.includes('匹配 1 条记录'));
   assert(searchApps('JR-2234 missing').includes('匹配 0 条记录'),'board uses the same search');
+  assert(!nodes(root).some(n=>n.tagName==='a'&&n.textContent.startsWith('导出筛选结果 CSV')),'no filtered export link for no matches');
   statusInput.value='';statusInput.handlers.change({target:statusInput});
   assert(searchApps('    ').includes('自动化实习'),'whitespace clears query');
   const board=nodes(root).find(n=>n.attrs?.['aria-label']==='按状态组织的投递看板');
