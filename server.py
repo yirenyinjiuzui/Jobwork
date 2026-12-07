@@ -10,6 +10,7 @@ import io
 import json
 import mimetypes
 import os
+import re
 import secrets
 import shutil
 import sqlite3
@@ -19,10 +20,11 @@ import sys
 import tempfile
 import threading
 import time
+import unicodedata
 from urllib.parse import parse_qs, urlsplit
 import webbrowser
 
-from workbench import Store, HK, ProfileConflict, safe_url, normalized
+from workbench import Store, HK, STATUS, ProfileConflict, safe_url, normalized
 
 ROOT = Path(__file__).resolve().parent
 ASSETS = {
@@ -172,7 +174,7 @@ class Handler(BaseHTTPRequestHandler):
             elif p.path=='/api/history':
                 self.reply(self.server.store.history(parse_qs(p.query).get('id',[''])[0]))
             elif p.path=='/api/export':
-                self.export()
+                self.export(parse_qs(p.query, keep_blank_values=True))
             elif p.path=='/api/calendar/all':
                 from calendar_export import export_applications
                 rows,namespace=self.server.store.calendar_rows()
@@ -195,7 +197,20 @@ class Handler(BaseHTTPRequestHandler):
         except (ValueError,TypeError) as e:
             self.reply({'error':str(e)},400)
 
-    def export(self):
+    def export(self, query):
+        status=query.get('status',[''])[0]
+        search=query.get('q',[''])[0]
+        if status and status not in STATUS:
+            raise ValueError('无效的投递状态筛选')
+        # Match the UI's NFKC/lowercase, AND across words, OR across fields.
+        def normalize(value):
+            return unicodedata.normalize('NFKC', str(value or '')).lower()
+        # JavaScript whitespace includes BOM but not Python-only control separators.
+        terms=[term for term in re.split(r'[ \t\n\r\v\f\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]+',normalize(search)) if term]
+        rows=self.server.store.applications()
+        if status or terms:
+            rows=[row for row in rows if (not status or row['status']==status)
+                  and all(any(term in normalize(row.get(field)) for field in ('company','title','location','requisition')) for term in terms)]
         output=io.StringIO()
         writer=csv.writer(output)
         fields=('company','title','requisition','location','career_type','status','deadline','interview_at','next_action','source_url','resume_label','updated_at','interview_reply_by','submitted_at','follow_up_on')
@@ -203,9 +218,9 @@ class Handler(BaseHTTPRequestHandler):
         def safe_cell(value):
             value=str(value or '')
             return "'"+value if value.lstrip().startswith(('=','+','-','@')) or value.startswith(('\t','\r','\n')) else value
-        for row in self.server.store.applications():
+        for row in rows:
             writer.writerow([safe_cell(row.get(f)) for f in fields])
-        self.send_content(output.getvalue().encode('utf-8-sig'),'text/csv; charset=utf-8',extra={'Content-Disposition':'attachment; filename="applications.csv"'})
+        self.send_content(output.getvalue().encode('utf-8-sig'),'text/csv; charset=utf-8',extra={'Content-Disposition':'attachment; filename="'+('applications-filtered.csv' if status or terms else 'applications.csv')+'"'})
 
     def do_POST(self):
         if not self.allowed_request(write=True):
