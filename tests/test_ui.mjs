@@ -69,6 +69,17 @@ const text=()=>byid('content').textContent;
 const submit=async(field)=>{const e=byid(field);const form=nodes(root).find(x=>x.tagName==='form'&&nodes(x).includes(e));assert(form,'form for '+field);form.handlers.submit({preventDefault(){}});for(let i=0;i<100;i++){if(!run('pendingActions'))return;await new Promise(r=>setTimeout(r,15));}throw Error('form timeout');};
 async function main(){
   await run('refresh()');assert(text().includes('今天先做什么'));
+  // The full server queue drives the count; the first eight stay visible,
+  // with every remaining actionable record available without leaving home.
+  run(`state.today=Array.from({length:9},(_,i)=>({id:i+1,company:'Fictional Queue',title:'Intern '+(i+1),status:'assessment',next_action:'Queue task '+(i+1)}));render()`);
+  const queueCard=nodes(root).find(e=>e.tagName==='section'&&e.textContent.includes('优先处理'));
+  assert(queueCard);
+  const more=nodes(queueCard).find(e=>e.tagName==='details'&&e.textContent.includes('其余 1 条待办'));
+  assert(more && more.textContent.includes('Queue task 9'));
+  assert(!more.textContent.includes('Queue task 8'));
+  assert(nodes(root).some(e=>e.className==='stat'&&e.textContent==='9当前待办'));
+  await run('refresh()');
+
   await click('载入演示记录');assert(text().includes('预留 60 分钟完成网测'));
   run("setTab('discovery')");assert(text().includes('目标公司'));
   assert(byid('source-provider').children.some(x=>x.value==='smartrecruiters'));
