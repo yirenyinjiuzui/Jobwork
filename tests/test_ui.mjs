@@ -721,6 +721,21 @@ async function main(){
   openFilter.checked=false;openFilter.handlers.change();
   assert(!jobResults().textContent.includes('Discovery Pagination Confirmed 000'),'open-only toggle restores first page');
   console.log('DISCOVERY PAGINATION PASS: both lists show older jobs independently, refresh persists expanded results, search resets limits, older review row saves to SQLite.');
+  // Exercise the real local API and editor, not just a mocked queue.
+  const follow=(await run("request('/api/application',{company:'Fictional Follow-Up',title:'Personal reminder',requisition:'FOLLOW-UI',status:'waiting',deadline:'2030-12-15'})")).application;
+  await run('refresh()');
+  run(`goTrack(state.applications.find(a=>a.id===${follow.id}))`);
+  byid('app-follow_up_on').value='2020-01-01';
+  await submit('app-follow_up_on');
+  run("setTab('dashboard')");
+  assert(text().includes('跟进提醒'));
+  assert(text().includes('Fictional Follow-Up'));
+  run(`goTrack(state.applications.find(a=>a.id===${follow.id}))`);
+  assert.equal(byid('app-follow_up_on').value,'2020-01-01');
+  byid('app-follow_up_on').value='';
+  await submit('app-follow_up_on');
+  assert.equal(run(`state.applications.find(a=>a.id===${follow.id}).deadline`),'2030-12-15');
+  assert(!run(`state.today.some(a=>a.id===${follow.id})`));
   console.log('UI+HTTP smoke passed: tabs, demo baseline and notification, filter/save, create, preview only until explicit confirmation, history, profile, resume label, draft review and fragment removal, board status change, actual calendar download, safe URL rejection.');
 }
 try{
