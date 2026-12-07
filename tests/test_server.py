@@ -366,6 +366,30 @@ class API(unittest.TestCase):
         self.assertTrue(all(r['status']=='waiting' and r['updated_at'] for r in rows.values()))
         self.assertNotEqual(rows['CSV-EXACT']['updated_at'],rows['CSV-EXACT']['submitted_at'])
 
+    def test_filtered_csv_matches_search_and_status_without_truncation(self):
+        import csv
+        from io import StringIO
+        from urllib.parse import urlencode
+        prefix='Fictional Filtered CSV Lab'
+        for index in range(151):
+            self.post('/api/application',dict(company=prefix,title='Data Intern',location='Hong Kong',
+                requisition=f'FILTER-{index:03}',status='interview'))
+        self.post('/api/application',dict(company=prefix,title='Data Intern',location='Hong Kong',requisition='FILTER-WAIT',status='waiting'))
+        self.post('/api/application',dict(company='Fictional Other',title='Data Intern',location='Hong Kong',requisition='FILTER-OTHER',status='interview'))
+        def download(**params):
+            with urlopen(self.url+'/api/export?'+urlencode(params),timeout=4) as response:
+                return response.headers['Content-Disposition'], list(csv.DictReader(StringIO(response.read().decode('utf-8-sig'))))
+        name, rows=download(q='ＣＳＶ　ＦＩＬＴＥＲＥＤ  Hong',status='interview')
+        self.assertIn('applications-filtered.csv',name)
+        self.assertEqual(len(rows),151)
+        self.assertTrue(all(r['company']==prefix and r['status']=='interview' for r in rows))
+        self.assertEqual(len(download(q='Filtered CSV',status='waiting')[1]),1)
+        self.assertEqual(download(q='Filtered CSV NoMatch',status='interview')[1],[])
+        self.assertGreaterEqual(len(download()[1]),153)
+        with self.assertRaises(HTTPError) as error:
+            download(status='unsupported')
+        self.assertEqual(error.exception.code,400)
+
     def test_csv_escapes_formula_like_content(self):
         self.post('/api/application',dict(company='CSV Example',title='=1+1',requisition='CSV-1'))
         with urlopen(self.url+'/api/export',timeout=3) as r:
