@@ -52,7 +52,7 @@ def _start(value):
         pass
     return None,False
 
-def export_application(application, namespace='', clock=None):
+def _application_events(application, namespace, dtstamp):
     kind=application.get('status')
     scheduled=[]
     if kind in _DEADLINE:
@@ -60,17 +60,14 @@ def export_application(application, namespace='', clock=None):
     if kind=='interview':
         scheduled.append(('interview_reply_by','面试回复截止'))
         scheduled.append(('interview_at','面试'))
-    lines=['BEGIN:VCALENDAR','VERSION:2.0','PRODID:-//Job Workbench//Application Dates//ZH-CN','CALSCALE:GREGORIAN','METHOD:PUBLISH']
+    lines=[]
     company=application.get('company','')
     title=application.get('title','')
     precision=application.get('date_precision') or {}
-    dtstamp=_timestamp(clock or datetime.now(timezone.utc))
-    count=0
     for field, event_name in scheduled:
         start, whole_day=_start(application.get(field))
         if not start:
             continue
-        count+=1
         estimate=precision.get(field)=='estimated'
         summary=f'{event_name}：{company} · {title}'
         if estimate:
@@ -93,7 +90,17 @@ def export_application(application, namespace='', clock=None):
         if field=='interview_at' and application.get('location'):
             lines.append(f'LOCATION:{_escape(application["location"])}')
         lines.append('END:VEVENT')
-    if not count:
-        raise ValueError('这条记录没有可导出的日期。')
-    lines.append('END:VCALENDAR')
+    return lines
+
+def export_applications(applications, namespace='', clock=None):
+    dtstamp=_timestamp(clock or datetime.now(timezone.utc))
+    events=[]
+    for application in applications:
+        events.extend(_application_events(application, namespace, dtstamp))
+    if not events:
+        raise ValueError('没有可导出的日期。')
+    lines=['BEGIN:VCALENDAR','VERSION:2.0','PRODID:-//Job Workbench//Application Dates//ZH-CN','CALSCALE:GREGORIAN','METHOD:PUBLISH',*events,'END:VCALENDAR']
     return ('\r\n'.join(_fold(line) for line in lines)+'\r\n').encode('utf-8')
+
+def export_application(application, namespace='', clock=None):
+    return export_applications([application], namespace, clock)
