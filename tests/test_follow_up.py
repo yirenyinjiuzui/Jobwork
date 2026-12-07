@@ -1,3 +1,4 @@
+from contextlib import closing
 from datetime import datetime
 from pathlib import Path
 import sqlite3
@@ -38,7 +39,7 @@ class FollowUp(unittest.TestCase):
             self.assertNotIn(overdue['id'], [r['id'] for r in prioritize(store.applications(), clock)])
             with self.assertRaises(ValueError):
                 store.save_application(dict(id=future['id'], follow_up_on='2026-02-30'))
-            with sqlite3.connect(path) as db:
+            with closing(sqlite3.connect(path)) as db, db:
                 self.assertEqual(validate(db)['applications'], 6)
 
     def test_migrates_legacy_db_and_preserves_records(self):
@@ -46,7 +47,7 @@ class FollowUp(unittest.TestCase):
             path = Path(folder) / 'legacy.sqlite3'
             store = Store(path)
             row = store.save_application(dict(company='Synthetic',title='Intern',status='waiting'))
-            with sqlite3.connect(path) as db:
+            with closing(sqlite3.connect(path)) as db, db:
                 db.execute('ALTER TABLE applications DROP COLUMN follow_up_on')
                 self.assertEqual(validate(db)['applications'], 1)
             migrated = Store(path).applications()[0]
