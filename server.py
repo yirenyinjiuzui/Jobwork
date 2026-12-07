@@ -173,6 +173,11 @@ class Handler(BaseHTTPRequestHandler):
                 self.reply(self.server.store.history(parse_qs(p.query).get('id',[''])[0]))
             elif p.path=='/api/export':
                 self.export()
+            elif p.path=='/api/calendar/all':
+                from calendar_export import export_applications
+                rows,namespace=self.server.store.calendar_rows()
+                self.send_content(export_applications(rows,namespace),'text/calendar; charset=utf-8',
+                    extra={'Content-Disposition':'attachment; filename="job-dates.ics"'})
             elif p.path=='/api/calendar':
                 from calendar_export import export_application
                 id=int(parse_qs(p.query).get('id',[''])[0])
