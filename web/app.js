@@ -9,7 +9,7 @@ const typeLabels = {intern:'实习', graduate:'校招', other:'其他／待核�
 const providerLabels = {greenhouse:'Greenhouse', greenhouse_eu:'Greenhouse 欧洲', lever:'Lever', lever_eu:'Lever 欧洲', ashby:'Ashby', smartrecruiters:'SmartRecruiters', demo:'演示数据'};
 const emptyState = () => ({applications:[],companies:[],sources:[],jobs:[],notifications:[],today:[],profile:{}});
 let pendingActions=0, pollActive=false, desktopAlerts=false;
-let captureDraft=null, applicationView='list';
+let captureDraft=null, applicationView='list', applicationSort='updated';
 let companySearch='', sourceSearch='';
 const applicationPageSize=150;
 let applicationLimit=applicationPageSize;
@@ -422,6 +422,7 @@ function tracking(){
   const a=state.applications.find(a=>equalId(a.id,currentEdit))||{};
   const searchField=field('app-filter','search','搜索记录',{kind:'search',value:search,placeholder:'输入公司、岗位或编号'});
   const filterField=field('app-filter','status','当前状态',{kind:'select',value:statusFilter,options:[['','全部状态'],...Object.entries(statusLabels)]});
+  const sortField=field('app-filter','sort','显示排序',{kind:'select',value:applicationSort,options:[['updated','最近更新'],['submitted-desc','投递时间：新到旧'],['submitted-asc','投递时间：旧到新']]});
   const holder=node('div');holder.id='application-results';holder.tabIndex=-1;
   const switches=['list','board'].map(view=>{
     const b=btn(view==='list'?'列表':'看板',()=>{
@@ -437,6 +438,7 @@ function tracking(){
   renderApplications(holder);
   qs('input',searchField).addEventListener('input',e=>{search=e.target.value;applicationLimit=applicationPageSize;renderApplications(holder);});
   qs('select',filterField).addEventListener('change',e=>{statusFilter=e.target.value;applicationLimit=applicationPageSize;renderApplications(holder);});
+  qs('select',sortField).addEventListener('change',e=>{applicationSort=e.target.value;applicationLimit=applicationPageSize;renderApplications(holder);});
   const resumeExamples=[state.profile?.resume_zh,state.profile?.resume_en].filter(Boolean)
     .map(x=>String(x).split(/[\\/]/).filter(Boolean).slice(-1)[0]).filter(Boolean);
   const editorCalendar=node('div','calendar-action',calendarContents(a));editorCalendar.id='editor-calendar';
@@ -473,10 +475,29 @@ function tracking(){
   editor.id='editor';
   return [head('工作台 / 03','投递追踪','区分每个岗位的状态，改期和延期留在同一条时间线。',[btn('+ 新增记录',()=>{currentEdit=null;render();qs('#editor')?.scrollIntoView();qs('#app-company')?.focus({preventScroll:true});},'primary'),link('导出全部投递 CSV','/api/export','btn')]),
     node('div','grid stack',editor,noticeCard(a)),
-    card('全部投递',node('div','inline',searchField,filterField,viewPicker),state.applications.some(hasCalendarDates)?node('div','actions',bulkCalendarLink(),paragraph('包含全部仍有日程的记录（含过去日期），不受列表筛选影响；仅下载，不自动同步。','subtle')):null,holder)];
+    card('全部投递',node('div','inline',searchField,filterField,sortField,viewPicker),state.applications.some(hasCalendarDates)?node('div','actions',bulkCalendarLink(),paragraph('包含全部仍有日程的记录（含过去日期），不受列表筛选影响；仅下载，不自动同步。','subtle')):null,holder)];
 }
+function sortApplications(rows){
+  if(applicationSort==='updated')return rows;
+  const direction=applicationSort==='submitted-desc'?-1:1;
+  const keys=rows.map(a=>{
+    const value=fieldDate(a.submitted_at);
+    const valid=/^\d{4}-\d{2}-\d{2}(?: \d{2}:\d{2})?$/.test(value);
+    return {a,day:valid?value.slice(0,10):'',time:valid?value.slice(11):''};
+  });
+  return keys.sort((a,b)=>{
+    // Missing dates stay last in both directions. Date-only records have no
+    // known time within their local day, so place them after timed entries.
+    if(!a.day||!b.day)return Number(!a.day)-Number(!b.day);
+    const day=a.day.localeCompare(b.day)*direction;
+    if(day)return day;
+    if(!a.time||!b.time)return Number(!a.time)-Number(!b.time);
+    return a.time.localeCompare(b.time)*direction;
+  }).map(x=>x.a);
+}
+function submissionStamp(a){return stamp(a,'submitted_at','投递')||'投递时间未知';}
 function renderApplications(target,revealFrom=null){
-  const rows=state.applications.filter(a=>!statusFilter||a.status===statusFilter).filter(recordSearch(search));
+  const rows=sortApplications(state.applications.filter(a=>!statusFilter||a.status===statusFilter).filter(recordSearch(search)));
   const visible=rows.slice(0,applicationLimit);
   target.replaceChildren(shortMeta('匹配 '+rows.length+' 条记录'+(visible.length<rows.length?' · 已显示 '+visible.length+' 条':'')));
   if(!rows.length){target.append(empty('暂无匹配的投递。先建立一条投递记录，或导入模拟数据。'));return;}
@@ -484,13 +505,13 @@ function renderApplications(target,revealFrom=null){
     const url='/api/export?q='+encodeURIComponent(search)+'&status='+encodeURIComponent(statusFilter);
     const exportLink=link('导出筛选结果 CSV（'+rows.length+' 条）',url,'btn small');
     exportLink.removeAttribute('target');
-    target.append(node('div','actions',exportLink,paragraph('包含全部匹配记录，不限当前显示数量。','subtle')));
+    target.append(node('div','actions',exportLink,paragraph('包含全部匹配记录，不限当前显示数量；显示排序不改变导出顺序。','subtle')));
   }
   if(applicationView==='board')target.append(applicationBoard(visible,target));
   else target.append(list(visible.map(a=>{const item=row([node('strong','',a.title),' ',badge(statusName(a.status),a.status),
     shortMeta(a.company,a.location,a.requisition?'编号 '+a.requisition:null,a.resume_label?'简历 '+a.resume_label:null),
     a.assessment_tasks?.length?details('各测评状态',list(a.assessment_tasks.map(t=>paragraph(t.id+'：'+(t.completed?'已完成，等待结果':'待完成')+(t.deadline?' · '+t.deadline+' · '+(t.precision==='estimated'?'估算':'原记录时间'):''),'meta')))):null,
-    shortMeta(a.next_action,deadlineStamp(a),stamp(a,'interview_at','面试'),stamp(a,'follow_up_on','跟进'))],
+    shortMeta(submissionStamp(a),a.next_action,deadlineStamp(a),stamp(a,'interview_at','面试'),stamp(a,'follow_up_on','跟进'))],
     link('来源',a.source_url,'btn small'),calendarLink(a),editApplicationButton(a));
     item.id='application-row-'+a.id;return item;})));
   if(visible.length<rows.length){
@@ -546,7 +567,7 @@ function applicationBoard(applications,target){
       select.addEventListener('change',()=>{update.disabled=select.value===a.status;});
       const item=node('li','board-item',node('strong','board-title',a.title),shortMeta(a.company,a.location,a.requisition,a.resume_label?'简历 '+a.resume_label:null),
         a.assessment_tasks?.length?details('各测评状态',list(a.assessment_tasks.map(t=>paragraph(t.id+'：'+(t.completed?'已完成，等待结果':'待完成')+(t.deadline?' · '+t.deadline+' · '+(t.precision==='estimated'?'估算':'原记录时间'):''),'meta')))):null,
-    shortMeta(a.next_action,deadlineStamp(a),stamp(a,'interview_at','面试'),stamp(a,'follow_up_on','跟进')),
+    shortMeta(submissionStamp(a),a.next_action,deadlineStamp(a),stamp(a,'interview_at','面试'),stamp(a,'follow_up_on','跟进')),
         node('div','actions',editApplicationButton(a),calendarLink(a)),node('div','board-update',changeStatus,update));
       item.id='application-row-'+a.id;return item;
     })):paragraph('暂无记录','board-empty'));
