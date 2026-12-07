@@ -135,6 +135,15 @@ async function main(){
   assert(ics.ok);
   assert.match(ics.headers.get('content-type'),/^text\/calendar/);
   assert.match(await ics.text(),/BEGIN:VEVENT/);
+  const bulk=nodes(root).find(n=>n.tagName==='a'&&n.href?.endsWith('/api/calendar/all'));
+  assert(bulk,'bulk calendar download available with scheduled records');
+  const bulkResponse=await fetch(bulk.href);
+  assert(bulkResponse.ok);
+  assert.match(bulkResponse.headers.get('content-type'),/^text\/calendar/);
+  const bulkText=await bulkResponse.text();
+  assert.equal((bulkText.match(/BEGIN:VCALENDAR/g)||[]).length,1);
+  assert(bulkText.includes('BEGIN:VEVENT'));
+
   const searchApps=value=>{
     const input=byid('app-filter-search');
     input.value=value;input.handlers.input({target:input});
