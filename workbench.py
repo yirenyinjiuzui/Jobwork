@@ -22,7 +22,7 @@ RESUME_TEXT += [['skills', '', 'textarea'], ['self_evaluation', '', 'textarea'],
 RESUME_RECORDS = {key: primary + extra for key, _, _, primary, extra in RESUME_SCHEMA['records']}
 NEW_RESUME_GROUPS = ('family_relations', 'patents', 'publications')
 APP_FIELDS = ('company','title','requisition','location','career_type','status','deadline',
-              'interview_at','interview_reply_by','next_action','source_url','resume_label','submitted_at','last_notice_at','last_notice_fingerprint')
+              'interview_at','interview_reply_by','next_action','source_url','resume_label','submitted_at','follow_up_on','last_notice_at','last_notice_fingerprint')
 
 def now():
     return datetime.now(timezone.utc).isoformat(timespec='seconds')
@@ -100,7 +100,7 @@ SCHEMA = """
 CREATE TABLE IF NOT EXISTS applications (
  id INTEGER PRIMARY KEY, company TEXT NOT NULL, title TEXT NOT NULL, requisition TEXT NOT NULL,
  identity TEXT UNIQUE NOT NULL, location TEXT NOT NULL, career_type TEXT NOT NULL, status TEXT NOT NULL,
- deadline TEXT NOT NULL, interview_at TEXT NOT NULL, interview_reply_by TEXT NOT NULL DEFAULT '', next_action TEXT NOT NULL, source_url TEXT NOT NULL, resume_label TEXT NOT NULL DEFAULT '', submitted_at TEXT NOT NULL DEFAULT '',
+ deadline TEXT NOT NULL, interview_at TEXT NOT NULL, interview_reply_by TEXT NOT NULL DEFAULT '', next_action TEXT NOT NULL, source_url TEXT NOT NULL, resume_label TEXT NOT NULL DEFAULT '', submitted_at TEXT NOT NULL DEFAULT '', follow_up_on TEXT NOT NULL DEFAULT '',
  last_notice_at TEXT NOT NULL, last_notice_fingerprint TEXT NOT NULL, date_precision TEXT NOT NULL DEFAULT '{}', created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS history (
  id INTEGER PRIMARY KEY, application_id INTEGER NOT NULL REFERENCES applications(id),
@@ -137,6 +137,8 @@ class Store:
                 db.execute("ALTER TABLE applications ADD COLUMN resume_label TEXT NOT NULL DEFAULT ''")
             if not any(row[1]=='submitted_at' for row in db.execute('PRAGMA table_info(applications)')):
                 db.execute("ALTER TABLE applications ADD COLUMN submitted_at TEXT NOT NULL DEFAULT ''")
+            if not any(row[1]=='follow_up_on' for row in db.execute('PRAGMA table_info(applications)')):
+                db.execute("ALTER TABLE applications ADD COLUMN follow_up_on TEXT NOT NULL DEFAULT ''")
             if not any(row[1]=='interview_reply_by' for row in db.execute('PRAGMA table_info(applications)')):
                 db.execute("ALTER TABLE applications ADD COLUMN interview_reply_by TEXT NOT NULL DEFAULT ''")
                 self._recover_interview_replies(db)
@@ -242,6 +244,8 @@ class Store:
             raise ValueError('无效的投递状态或岗位类型')
         for f in ('deadline','interview_at','interview_reply_by','submitted_at','last_notice_at'):
             vals[f]=((at(vals[f]).isoformat(timespec='seconds') if at(vals[f]) else '') if f=='last_notice_at' else date_value(vals[f]))
+        if vals['follow_up_on']:
+            vals['follow_up_on']=datetime.strptime(vals['follow_up_on'],'%Y-%m-%d').date().isoformat()
         precision=data.get('date_precision',old.get('date_precision',{}))
         if data.get('_manual'):
             precision=dict(precision)
@@ -627,7 +631,7 @@ class Store:
                 base['review_only']=True
                 base['warnings']=list(base.get('warnings',[]))+['测评身份/发送时间未确认，仅记录历史，不改截止时间。']
 
-            safe={k:v for k,v in overrides.items() if k in APP_FIELDS[:-2] and k not in ('resume_label','submitted_at')}
+            safe={k:v for k,v in overrides.items() if k in APP_FIELDS[:-2] and k not in ('resume_label','submitted_at','follow_up_on')}
             if 'status' in safe and safe['status'] not in STATUS:
                 raise ValueError('请选择有效的流程状态。')
             base.update(safe)
@@ -759,6 +763,14 @@ def prioritize(apps, clock=None):
     ranked=[]
     for row in apps:
         status=row['status']
+        if status in ('submitted','waiting'):
+            follow=at(row.get('follow_up_on'))
+            if follow and follow.date()<=now_hk.astimezone(HK).date():
+                days=(now_hk.astimezone(HK).date()-follow.date()).days
+                reason='跟进提醒 · '+('今天（香港时间）' if days==0 else f'已逾期 {days} 天')
+                # Personal reminders never displace upcoming employer deadlines.
+                ranked.append((1,follow.timestamp(),row['id'],{**row,'reason':reason}))
+            continue
         if status not in ('assessment','interview','offer','saved'):
             continue
         due_field='interview_reply_by' if status=='interview' else 'deadline'

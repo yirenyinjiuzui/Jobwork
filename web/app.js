@@ -263,8 +263,8 @@ function dashboard(){
   const counts=node('div','stats',[[todos.length,'当前待办'],[active,'推进中的投递'],[unread.length,'未读开招提醒']].map(([n,name])=>node('div','stat',node('b','',n),node('span','',name))));
   const taskRows=todos.map(a=>{
     const why=typeof a.reason==='string'?a.reason:'';
-    const target=a.next_action||({assessment:'查看网测要求',interview:'准备面试',saved:'决定是否投递'}[a.status]||'查看进展');
-    return row([node('strong','',target),shortMeta(a.company,a.title),shortMeta(why||null,deadlineStamp(a),stamp(a,'interview_at','面试')),badge(statusName(a.status),a.status)],calendarLink(a),btn('看记录',()=>goTrack(a),'small'));
+    const target=(['submitted','waiting'].includes(a.status)?'跟进投递进展':a.next_action)||({assessment:'查看网测要求',interview:'准备面试',saved:'决定是否投递'}[a.status]||'查看进展');
+    return row([node('strong','',target),shortMeta(a.company,a.title),shortMeta(why||null,deadlineStamp(a),stamp(a,'interview_at','面试'),stamp(a,'follow_up_on','跟进')),badge(statusName(a.status),a.status)],calendarLink(a),btn('看记录',()=>goTrack(a),'small'));
   });
   const alertRows=state.notifications.slice(0,12).map(n=>row([node('strong','',n.title||'岗位更新'),n.read?null:' ',n.read?null:badge('新','active'),n.body?paragraph(n.body,'meta'):null,shortMeta(n.created_at?niceDate(n.created_at):'')],link('原始入口',n.url,'btn small'),n.read?null:btn('标为已读',()=>mutate('/api/notifications/read',{id:n.id},'已标为已读。'),'small')));
   return [head('工作台 / 01','今天先做什么','开招、网测、面试与下一步放在同一个地方。',[btn('+ 记一笔投递',()=>{currentEdit=null;goTrack(null);queueMicrotask(()=>qs('#editor')?.scrollIntoView());},'primary')]),counts,node('div','grid',card('优先处理',paragraph('根据记录里的日期和当前状态安排，等回复的岗位无需反复翻查。','meta'),taskRows.length?list(taskRows.slice(0,8)):empty('暂无需要处理的事项。添加投递记录，或导入一封网测、面试通知。'),todos.length>8?details('其余 '+(todos.length-8)+' 条待办',list(taskRows.slice(8))):null),card('岗位提醒',paragraph('首次成功检查只建立基线，以后发现新岗位或重新开放时，会在这里提示。启动本机程序后才会轮询。','meta'),typeof Notification!=='undefined'&&!desktopAlerts?btn('开启桌面提醒（本页）',enableDesktopAlerts,'small'):null,alertRows.length?list(alertRows):empty('还没有开招提醒。请先在「公司与岗位」添加招聘来源。'),unread.length?node('div','actions',btn('全部标为已读',()=>mutate('/api/notifications/read',{},'已标记全部提醒为已读。'),'small')):null)),state.applications.length===0?card('先试用模拟数据',paragraph('不会读取真实邮箱，也不会联系招聘方。'),btn('载入演示记录',()=>mutate('/api/demo',{},'演示记录已加载。'))):null];
@@ -453,6 +453,7 @@ function tracking(){
       field('app','interview_at','面试时间（香港）',{value:fieldDate(a.interview_at),placeholder:'2026-12-01 18:00'}),
       field('app','interview_reply_by','面试回复期限（香港，可留空）',{value:fieldDate(a.interview_reply_by),placeholder:'2026-12-01 或 2026-12-01 18:00'}),
       field('app','resume_label','实际使用的简历版本',{value:a.resume_label,full:true,placeholder:'例如：英文简历 v3',hint:resumeExamples.length?'资料库版本：'+resumeExamples.join('、'):'只记版本名，不上传文件。'}),
+      field('app','follow_up_on','个人跟进日期（香港，可留空）',{kind:'date',value:a.follow_up_on,placeholder:'2026-12-10',hint:'仅已投递、待反馈状态到期时在首页提醒；可修改日期或清空，不影响招聘方截止时间。'}),
       field('app','next_action','下一步',{value:a.next_action,full:true,placeholder:'例如：完成网测；等待回复'}),
       field('app','source_url','来源链接',{kind:'url',value:a.source_url,full:true,placeholder:'https://…'})),
       f=>{
@@ -460,7 +461,7 @@ function tracking(){
         if(a.id){
           d.id=a.id;
           const saved=state.applications.find(row=>equalId(row.id,a.id))||a;
-          for(const k of ['deadline','interview_at','interview_reply_by','submitted_at']){
+          for(const k of ['deadline','interview_at','interview_reply_by','submitted_at','follow_up_on']){
             if(d[k]===fieldDate(saved[k]))delete d[k];
           }
         }
@@ -483,7 +484,7 @@ function renderApplications(target,revealFrom=null){
   else target.append(list(visible.map(a=>{const item=row([node('strong','',a.title),' ',badge(statusName(a.status),a.status),
     shortMeta(a.company,a.location,a.requisition?'编号 '+a.requisition:null,a.resume_label?'简历 '+a.resume_label:null),
     a.assessment_tasks?.length?details('各测评状态',list(a.assessment_tasks.map(t=>paragraph(t.id+'：'+(t.completed?'已完成，等待结果':'待完成')+(t.deadline?' · '+t.deadline+' · '+(t.precision==='estimated'?'估算':'原记录时间'):''),'meta')))):null,
-    shortMeta(a.next_action,deadlineStamp(a),stamp(a,'interview_at','面试'))],
+    shortMeta(a.next_action,deadlineStamp(a),stamp(a,'interview_at','面试'),stamp(a,'follow_up_on','跟进'))],
     link('来源',a.source_url,'btn small'),calendarLink(a),editApplicationButton(a));
     item.id='application-row-'+a.id;return item;})));
   if(visible.length<rows.length){
@@ -539,7 +540,7 @@ function applicationBoard(applications,target){
       select.addEventListener('change',()=>{update.disabled=select.value===a.status;});
       const item=node('li','board-item',node('strong','board-title',a.title),shortMeta(a.company,a.location,a.requisition,a.resume_label?'简历 '+a.resume_label:null),
         a.assessment_tasks?.length?details('各测评状态',list(a.assessment_tasks.map(t=>paragraph(t.id+'：'+(t.completed?'已完成，等待结果':'待完成')+(t.deadline?' · '+t.deadline+' · '+(t.precision==='estimated'?'估算':'原记录时间'):''),'meta')))):null,
-    shortMeta(a.next_action,deadlineStamp(a),stamp(a,'interview_at','面试')),
+    shortMeta(a.next_action,deadlineStamp(a),stamp(a,'interview_at','面试'),stamp(a,'follow_up_on','跟进')),
         node('div','actions',editApplicationButton(a),calendarLink(a)),node('div','board-update',changeStatus,update));
       item.id='application-row-'+a.id;return item;
     })):paragraph('暂无记录','board-empty'));
