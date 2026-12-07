@@ -628,6 +628,32 @@ async function main(){
     }
   }
   await run('refresh()');run("jobSearch='';jobRoute='';setTab('discovery');render()");
+  // Search the saved company/source catalogue without changing jobs or drafts.
+  await run("request('/api/company',{name:'Fictional Harbor Labs',notes:'Research team',website:'https://example.invalid/harbor'})");
+  await run("request('/api/company',{name:'Fictional Summit Labs',notes:'Operations team'})");
+  await run("request('/api/source',{company:'Fictional Harbor Labs',provider:'greenhouse',board:'harborfixture'})");
+  await run("request('/api/source',{company:'Fictional Summit Labs',provider:'lever',board:'summitfixture'})");
+  await run('refresh()');
+  byid('company-name').value='Unsaved company draft';
+  const cf=byid('company-filter-search'), sf=byid('source-filter-search');
+  cf.value='ｈａｒｂｏｒ research';cf.handlers.input({target:cf});
+  assert(byid('company-results').textContent.includes('Fictional Harbor Labs'));
+  assert(!byid('company-results').textContent.includes('Fictional Summit Labs'));
+  assert(byid('source-results').textContent.includes('Fictional Summit Labs'));
+  assert.equal(byid('company-name').value,'Unsaved company draft');
+  sf.value='ｓｕｍｍｉｔ lever';sf.handlers.input({target:sf});
+  assert(byid('source-results').textContent.includes('Fictional Summit Labs'));
+  assert(!byid('source-results').textContent.includes('Fictional Harbor Labs'));
+  cf.value='nonexistent';cf.handlers.input({target:cf});
+  assert(byid('company-results').textContent.includes('没有匹配的公司'));
+  cf.value='';cf.handlers.input({target:cf});
+  assert(byid('company-results').textContent.includes('Fictional Summit Labs'));
+  await run('refresh()');
+  assert.equal(byid('source-filter-search').value,'ｓｕｍｍｉｔ lever');
+  assert(!byid('source-results').textContent.includes('Fictional Harbor Labs'));
+  const stored=await run("request('/api/state')");
+  assert(stored.companies.some(c=>c.name==='Fictional Harbor Labs'));
+  assert(stored.sources.some(c=>c.board==='harborfixture'));
   searchJobs('Discovery Pagination');
   const paginationRoute=byid('job-filter-route');paginationRoute.value='hk';paginationRoute.handlers.change({target:paginationRoute});
   const jobResults=()=>byid('job-results');
