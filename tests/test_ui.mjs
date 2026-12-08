@@ -489,6 +489,15 @@ async function main(){
   await saveButtons[0].handlers.click();
   identityApps=(await run("request('/api/state')")).applications.filter(a=>a.company==='Fictional UI Identity');
   assert.equal(identityApps.length,5);assert.equal(identityApps.filter(a=>a.status==='interview').length,1);assert.equal(identityApps.filter(a=>a.status==='saved').length,4);
+  await run('refresh()');run("jobSearch='Fictional UI Identity';render()");
+  const linkedRows=nodes(byid('job-results')).filter(n=>n.tagName==='li'&&nodes(n).some(c=>c.tagName==='button'&&c.textContent==='查看投递记录'));
+  assert.equal(linkedRows.length,5);
+  assert.equal(linkedRows.filter(n=>n.textContent.includes('台账：面试')).length,1);
+  const interviewRow=linkedRows.find(n=>n.textContent.includes('台账：面试'));
+  await nodes(interviewRow).find(n=>n.tagName==='button'&&n.textContent==='查看投递记录').handlers.click();
+  assert.equal(run('tab'),'tracking');assert.equal(run('currentEdit'),identityApps.find(a=>a.status==='interview').id);
+  assert.equal(document.activeElement.id,'app-company');
+  run("setTab('discovery');render()");
   console.log('Identity UI/HTTP passed: 5 separate confirmed drafts and applications; reused ID and no-ID similarity reviewed; repeated save preserves independent status.');
   // One company/job/application through all three core features; temporary DB only.
   const loopSource=await run("request('/api/source',{company:'Fictional Core Loop',provider:'demo',board:'core-loop'})");
@@ -760,7 +769,8 @@ async function main(){
   await click('显示更多岗位');
   assertNewlyRevealedFocus(jobResults(),240);
   assert(jobResults().textContent.includes('Discovery Pagination Confirmed 000'),'all-regions list can expand beyond two pages');
-  assert.equal(nodes(jobResults()).filter(n=>n.tagName==='button'&&n.textContent==='存到投递台账').length,242);
+  assert.equal(nodes(jobResults()).filter(n=>n.tagName==='button'&&n.textContent==='存到投递台账').length,241);
+  assert.equal(nodes(jobResults()).filter(n=>n.tagName==='button'&&n.textContent==='查看投递记录').length,1);
   const openFilter=nodes(byid('content')).find(n=>n.tagName==='input'&&n.type==='checkbox');
   openFilter.checked=false;openFilter.handlers.change();
   assert(!jobResults().textContent.includes('Discovery Pagination Confirmed 000'),'open-only toggle restores first page');

@@ -719,6 +719,11 @@ class Store:
                 if tracked:app['assessment_tasks']=tracked
             profile=self.profile_snapshot(db)
             jobs=self.rows(db,'SELECT * FROM jobs ORDER BY active DESC,id DESC')
+            # Only explicit catalogue-to-application links are authoritative.
+            # Similar titles and reused requisition numbers are not links.
+            application_ids={str(app['id']):app['id'] for app in apps}
+            linked_apps={r['key'].removeprefix('job_application:'):application_ids.get(r['value'])
+                         for r in db.execute("SELECT key,value FROM settings WHERE key GLOB 'job_application:*'")}
             source_map={r['id']:r for r in self.rows(db,'SELECT * FROM sources')}
             reviews={int(r['key'].split(':')[1]):json.loads(r['value']) for r in db.execute("SELECT key,value FROM settings WHERE key LIKE 'source_review:%'")}
             polls={int(r['key'].split(':')[1]):r['value'] for r in db.execute("SELECT key,value FROM settings WHERE key LIKE 'source_check:%'")}
@@ -734,6 +739,7 @@ class Store:
                     matches=index.setdefault(key,[])
                     if len(matches)<9:matches.append(pos)
             for job in jobs:
+                job['application_id']=linked_apps.get(job['source_id'])
                 src=source_map.get(job['board_id'])
                 if src and src['provider']!='demo':
                     info=reviews.get(src['id'],{})
