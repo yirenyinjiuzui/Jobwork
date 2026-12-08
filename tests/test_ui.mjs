@@ -692,11 +692,20 @@ async function main(){
   assert.equal(document.activeElement.id,'application-row-'+listed[300].id);
   // Interleave statuses without changing record order, isolating board column ordering.
   run(`state.applications=state.applications.map(a=>a.id===${listed[152].id}?{...a,status:'saved'}:a);applicationLimit=150;applicationView='board';render()`);
+  const boardHeading=status=>byid('board-title-'+status).textContent;
+  assert(boardHeading('submitted').includes('300'),'column count must reflect all matching records');
+  assert(boardHeading('submitted').includes('已显示 150'));
+  assert(boardHeading('saved').includes('1'),'hidden-only column must reflect all matching records');
+  assert(boardHeading('saved').includes('已显示 0'));
+  assert(pageResults().textContent.includes('还有 1 条记录未展开'));
   const boardBatch=currentPageRows().slice(150,300);
   const firstInColumn=boardBatch.find(a=>a.status==='saved');
   assert(firstInColumn&&firstInColumn.id!==boardBatch[0].id);
   await click('显示更多投递');
   assert.equal(document.activeElement.id,'application-row-'+firstInColumn.id);
+  assert(boardHeading('saved').includes('1'));
+  assert(!boardHeading('saved').includes('已显示'));
+  assert(boardHeading('submitted').includes('已显示 299'));
   assert.equal(document.activeElement.tabIndex,-1);
   await run('refresh()');
   // Large discovery result sets: both the main and the location-review lists remain reachable.
