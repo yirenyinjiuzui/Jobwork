@@ -57,6 +57,8 @@ def _application_events(application, namespace, dtstamp):
     scheduled=[]
     if kind in _DEADLINE:
         scheduled.append(('deadline',_DEADLINE[kind]))
+    if kind in ('submitted','waiting'):
+        scheduled.append(('follow_up_on','个人跟进'))
     if kind=='interview':
         scheduled.append(('interview_reply_by','面试回复截止'))
         scheduled.append(('interview_at','面试'))
@@ -72,7 +74,9 @@ def _application_events(application, namespace, dtstamp):
         summary=f'{event_name}：{company} · {title}'
         if estimate:
             summary+='（推算，请核对）'
-        if whole_day:
+        if field=='follow_up_on':
+            summary+='（个人提醒）'
+        elif whole_day:
             summary+='（未注明时刻）'
         details=[]
         if application.get('requisition'):
@@ -81,7 +85,9 @@ def _application_events(application, namespace, dtstamp):
             details.append('下一步：'+str(application['next_action']))
         if estimate:
             details.append('这个时间由通知推算，不是招聘方确认的精确时间。')
-        if whole_day:
+        if field=='follow_up_on':
+            details.append('个人设置的跟进日期，不是招聘方截止时间。')
+        elif whole_day:
             details.append('原记录未注明时刻；仅占位，请核对原通知。')
         details.append('手动导出，不会自动接收改期。')
         identity=sha256(f'{namespace}|{application.get("id")}|{field}'.encode()).hexdigest()[:32]
