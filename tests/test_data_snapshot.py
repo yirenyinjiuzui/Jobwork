@@ -52,6 +52,38 @@ class SnapshotTests(unittest.TestCase):
   self.assertIn('integrity_check=ok',result.stdout);self.assertIn('SHA256:',result.stdout)
   self.assertNotEqual(run('restore',str(self.src),str(self.dst)).returncode,0)
   new=self.root/'interactive.sqlite3';result=run(input=f'2\n{self.dst}\n{new}\n');self.assertEqual(result.returncode,0,result.stderr);self.assertTrue(new.exists())
+ def test_verify_existing_backup_without_restore_or_source_changes(self):
+  script=Path(__file__).resolve().parents[1]/'launch.py'
+  self.store.save_application(dict(company='Fictional Verify',title='Intern'))
+  snapshot(self.src,self.dst)
+  original=self.dst.read_bytes()
+  def run(*args,input=None):return subprocess.run([sys.executable,'-B',str(script),'--data-tools',*args],input=input,text=True,capture_output=True)
+  result=run('verify',str(self.dst));self.assertEqual(result.returncode,0,result.stderr)
+  self.assertIn('VERIFIED',result.stdout);self.assertIn('Applications: 1',result.stdout)
+  self.assertIn(hashlib.sha256(original).hexdigest(),result.stdout)
+  interactive=run(input=f'3\n{self.dst}\n');self.assertEqual(interactive.returncode,0,interactive.stderr)
+  self.assertIn('VERIFIED',interactive.stdout)
+  self.assertEqual(original,self.dst.read_bytes())
+  self.assertFalse(Path(str(self.dst)+'-wal').exists())
+  bad=self.root/'bad.sqlite3';bad.write_bytes(b'not a database')
+  self.assertNotEqual(run('verify',str(bad)).returncode,0)
+  self.assertEqual(bad.read_bytes(),b'not a database')
+  self.assertNotEqual(run('verify',str(self.dst),str(self.root/'unexpected.db')).returncode,0)
+  self.assertFalse((self.root/'unexpected.db').exists())
+  unrelated=self.root/'unrelated.sqlite3'
+  with closing(sqlite3.connect(unrelated)) as db:db.execute('CREATE TABLE unrelated (x TEXT)')
+  self.assertNotEqual(run('verify',str(unrelated)).returncode,0)
+  # A copied WAL-mode main file is not sufficient evidence of a standalone backup.
+  wal_only=self.root/'wal-mode.sqlite3'
+  with closing(sqlite3.connect(wal_only)) as db:
+   db.execute('PRAGMA journal_mode=WAL')
+   db.execute('CREATE TABLE example (x TEXT)')
+  self.assertNotEqual(run('verify',str(wal_only)).returncode,0)
+  side=Path(str(self.dst)+'-wal');side.write_bytes(b'KEEP')
+  self.assertNotEqual(run('verify',str(self.dst)).returncode,0)
+  self.assertEqual(side.read_bytes(),b'KEEP')
+  self.assertEqual(original,self.dst.read_bytes())
+
  def test_existing_backup_unchanged_after_restore(self):
   snapshot(self.src,self.dst);before=self.dst.read_bytes();snapshot(self.dst,self.root/'restore.sqlite3');self.assertEqual(before,self.dst.read_bytes())
 
