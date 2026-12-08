@@ -90,7 +90,8 @@ def at(v):
     try:
         v = str(v)
         if len(v)==10:
-            return datetime.fromisoformat(v).replace(tzinfo=HK,hour=23,minute=59)
+            # A date-only deadline covers the entire Hong Kong calendar day.
+            return datetime.fromisoformat(v).replace(tzinfo=HK,hour=23,minute=59,second=59,microsecond=999999)
         d = datetime.fromisoformat(v.replace('Z','+00:00'))
         return d if d.tzinfo else d.replace(tzinfo=HK)
     except ValueError:
