@@ -216,10 +216,10 @@ function precisionLabel(record,key){
 function stamp(record,key,label){return record[key]?label+' '+niceDate(record[key])+precisionLabel(record,key):'';}
 function deadlineStamp(a){return a.status==='interview'?stamp(a,'interview_reply_by','面试回复截止'):stamp(a,'deadline','截止');}
 function calendarContents(a){
-  const l=calendarLink(a);return l?[l,paragraph('导出 .ics 文件，不自动同步。','subtle')]:[];
+  const l=calendarLink(a);return l?[l,paragraph('导出 .ics 文件，不自动同步；重复导入可能产生重复日程。','subtle')]:[];
 }
 function hasCalendarDates(a){
-  return /^[1-9]\d*$/.test(String(a.id))&&Boolean((['saved','assessment','offer'].includes(a.status)&&a.deadline)||(a.status==='interview'&&(a.interview_at||a.interview_reply_by)));
+  return /^[1-9]\d*$/.test(String(a.id))&&Boolean((['saved','assessment','offer'].includes(a.status)&&a.deadline)||(a.status==='interview'&&(a.interview_at||a.interview_reply_by))||(['submitted','waiting'].includes(a.status)&&a.follow_up_on));
 }
 function calendarLink(a){
   if(!hasCalendarDates(a))return null;
@@ -228,7 +228,7 @@ function calendarLink(a){
 }
 function bulkCalendarLink(){
   const l=link('导出全部日程 (.ics)','/api/calendar/all','btn small');
-  l.removeAttribute('target');return l;
+  l.removeAttribute('target');l.title='包含个人跟进，重复导入可能产生重复日程';return l;
 }
 async function enableDesktopAlerts(){
   const granted=Notification.permission==='granted' ? 'granted' : await Notification.requestPermission();

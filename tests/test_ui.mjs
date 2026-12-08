@@ -741,10 +741,18 @@ async function main(){
   assert(text().includes('Fictional Follow-Up'));
   run(`goTrack(state.applications.find(a=>a.id===${follow.id}))`);
   assert.equal(byid('app-follow_up_on').value,'2020-01-01');
+  const followLink=nodes(byid('editor-calendar')).find(n=>n.tagName==='a'&&n.href?.endsWith('/api/calendar?id='+follow.id));
+  assert(followLink,'personal follow-up has an individual calendar link');
+  const followIcs=await (await fetch(followLink.href)).text();
+  assert(followIcs.includes('DTSTART;VALUE=DATE:20200101'));
+  assert(followIcs.includes('个人跟进'));
+  assert(!followIcs.includes('20301215'),'old employer deadline is not exported as follow-up');
+
   byid('app-follow_up_on').value='';
   await submit('app-follow_up_on');
   assert.equal(run(`state.applications.find(a=>a.id===${follow.id}).deadline`),'2030-12-15');
   assert(!run(`state.today.some(a=>a.id===${follow.id})`));
+  assert(!nodes(byid('editor-calendar')).some(n=>n.tagName==='a'&&n.href?.endsWith('/api/calendar?id='+follow.id)));
   console.log('UI+HTTP smoke passed: tabs, demo baseline and notification, filter/save, create, preview only until explicit confirmation, history, profile, resume label, draft review and fragment removal, board status change, actual calendar download, safe URL rejection.');
 }
 try{
