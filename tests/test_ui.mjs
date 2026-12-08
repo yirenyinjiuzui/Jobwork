@@ -596,6 +596,31 @@ async function main(){
   assert.equal(byid('review-interview_at').value,'2026-12-03 18:00');
   await submit('review-status');assert.equal((await tzCurrent()).interview_at,'2026-12-03T18:00+08:00');
   console.log('CONFLICTING TIMEZONE UI PASS: warning and blank preview, old slot retained after confirm, valid single offset/Z still confirm.');
+  // Actual submission order must not be changed by subsequent edits or recording time.
+  const sortedFixtures=[];
+  for(const [title,submitted_at,status] of [
+    ['Old','2026-11-01','submitted'],['Unknown','','submitted'],
+    ['Evening','2026-12-01T12:00+00:00','submitted'],
+    ['Date only','2026-12-01','submitted'],
+    ['Morning','2026-12-01T09:00+08:00','submitted'],
+    ['Other status','2026-12-02','waiting']
+  ]){
+    const result=await run(`request('/api/application',${JSON.stringify({company:'Sort Fixture',title,submitted_at,status})})`);
+    sortedFixtures.push(result.application);
+  }
+  await run('refresh()');run("statusFilter='submitted';search='Sort Fixture';applicationView='list';render()");
+  const sortField=byid('app-filter-sort');
+  const sortedTitles=()=>nodes(byid('application-results')).filter(n=>n.id?.startsWith('application-row-')).map(n=>sortedFixtures.find(a=>n.id==='application-row-'+a.id).title);
+  const chooseOrder=value=>{sortField.value=value;sortField.handlers.change({target:sortField});};
+  chooseOrder('submitted-desc');
+  assert.deepEqual(sortedTitles(),['Evening','Morning','Date only','Old','Unknown']);
+  assert(byid('application-results').textContent.includes('投递 2026-12-01（未注明时刻）'));
+  assert(byid('application-results').textContent.includes('投递时间未知'));
+  chooseOrder('submitted-asc');
+  assert.deepEqual(sortedTitles(),['Old','Morning','Evening','Date only','Unknown']);
+  await click('看板');assert.deepEqual(sortedTitles(),['Old','Morning','Evening','Date only','Unknown']);
+  chooseOrder('updated');assert.deepEqual(sortedTitles(),sortedFixtures.filter(a=>a.status==='submitted').reverse().map(a=>a.title));
+  run("statusFilter='';search='';applicationView='list';render()");
   // Large synthetic ledger: the API returns all records, and older rows must remain reachable.
   for(let i=0;i<151;i++)await run(`request('/api/application',{company:'Pagination Fixture',title:'Synthetic pagination ${String(i).padStart(3,'0')}',requisition:'PAGE-${i}',status:'submitted'})`);
   await run('refresh()');run("setTab('tracking');render()");
