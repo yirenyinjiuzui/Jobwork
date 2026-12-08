@@ -536,7 +536,7 @@ function renderApplications(target,revealFrom=null){
     exportLink.removeAttribute('target');
     target.append(node('div','actions',exportLink,paragraph('包含全部匹配记录，不限当前显示数量；显示排序不改变导出顺序。','subtle')));
   }
-  if(applicationView==='board')target.append(applicationBoard(visible,target));
+  if(applicationView==='board')target.append(applicationBoard(visible,target,rows));
   else target.append(list(visible.map(a=>{const item=row([node('strong','',a.title),' ',badge(statusName(a.status),a.status),
     shortMeta(a.company,a.location,a.requisition?'编号 '+a.requisition:null,a.resume_label?'简历 '+a.resume_label:null),
     a.assessment_tasks?.length?details('各测评状态',list(a.assessment_tasks.map(t=>paragraph(t.id+'：'+(t.completed?'已完成，等待结果':'待完成')+(t.deadline?' · '+t.deadline+' · '+(t.precision==='estimated'?'估算':'原记录时间'):''),'meta')))):null,
@@ -562,11 +562,14 @@ function renderApplications(target,revealFrom=null){
 function editApplicationButton(a){
   return btn('查看／修改',()=>{currentEdit=a.id;render();qs('#editor')?.scrollIntoView();qs('#app-company')?.focus({preventScroll:true});},'small');
 }
-function applicationBoard(applications,target){
+function applicationBoard(applications,target,matchingApplications){
   const groups=Object.entries(statusLabels).filter(([k])=>!statusFilter||statusFilter===k);
+  const totals=new Map();
+  for(const a of matchingApplications)totals.set(a.status,(totals.get(a.status)||0)+1);
   const board=node('div','board',groups.map(([status,label])=>{
     const rows=applications.filter(a=>a.status===status);
-    const title=node('h3','board-heading',badge(label,status),' ',String(rows.length));title.id='board-title-'+status;
+    const total=totals.get(status)||0;
+    const title=node('h3','board-heading',badge(label,status),' ',String(total),rows.length<total?' · 已显示 '+rows.length:'');title.id='board-title-'+status;
     const run=node('section','board-column',title,rows.length?node('ol','board-items',rows.map(a=>{
       const changeStatus=field('board-'+a.id,'status','更新状态',{kind:'select',value:a.status,options:Object.entries(statusLabels)});
       const select=qs('select',changeStatus);
@@ -599,7 +602,7 @@ function applicationBoard(applications,target){
     shortMeta(submissionStamp(a),a.next_action,deadlineStamp(a),stamp(a,'interview_at','面试'),stamp(a,'follow_up_on','跟进')),
         node('div','actions',editApplicationButton(a),calendarLink(a)),node('div','board-update',changeStatus,update));
       item.id='application-row-'+a.id;return item;
-    })):paragraph('暂无记录','board-empty'));
+    })):paragraph(total?'还有 '+total+' 条记录未展开，请点击显示更多投递。':'暂无记录','board-empty'));
     run.setAttribute('aria-labelledby',title.id);return run;
   }));
   board.tabIndex=0;board.setAttribute('role','region');board.setAttribute('aria-label','按状态组织的投递看板');
