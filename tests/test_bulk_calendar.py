@@ -44,6 +44,36 @@ class BulkCalendarTests(unittest.TestCase):
             self.assertIn('DTSTART;VALUE=DATE:20261209', combined)
             self.assertEqual(Store(store.file).calendar_rows()[0], records)
 
+    def test_personal_followup_exports_only_in_waiting_stages(self):
+        with TemporaryDirectory() as folder:
+            store = Store(Path(folder) / 'test.sqlite3')
+            app = store.save_application(dict(company='Fictional', title='Follow up', status='waiting',
+                                              deadline='2026-12-31', follow_up_on='2026-12-09'))
+            def export():
+                row, ns = store.calendar_row(app['id'])
+                return export_application(row, ns).decode().replace('\r\n ', '')
+            initial = export()
+            self.assertIn('DTSTART;VALUE=DATE:20261209', initial)
+            self.assertIn('个人跟进', initial)
+            self.assertIn('不是招聘方截止', initial)
+            self.assertNotIn('20261231', initial)
+            uid = next(line for line in initial.splitlines() if line.startswith('UID:'))
+            store.save_application(dict(id=app['id'],status='submitted',follow_up_on='2026-12-10'))
+            self.assertIn('DTSTART;VALUE=DATE:20261210', export())
+            self.assertIn(uid, export())
+            store.save_application(dict(company='Fictional',title='Interview',status='interview',
+                                               interview_at='2026-12-11T13:00+08:00',follow_up_on='2026-12-09'))
+            rows, ns = store.calendar_rows()
+            combined = export_applications(rows, ns).decode()
+            self.assertEqual(combined.count('BEGIN:VEVENT'), 2)
+            self.assertIn(uid, combined)
+            store.save_application(dict(id=app['id'],status='closed'))
+            with self.assertRaises(ValueError):
+                export()
+            store.save_application(dict(id=app['id'],status='waiting',follow_up_on=''))
+            with self.assertRaises(ValueError):
+                export()
+
     def test_http_attachment_and_empty_response(self):
         with TemporaryDirectory() as folder:
             store = Store(Path(folder) / 'test.sqlite3')
