@@ -5,6 +5,8 @@ import json
 import os
 from pathlib import Path
 import sqlite3
+import shutil
+import tempfile
 import sys
 import time
 from contextlib import closing
@@ -64,6 +66,38 @@ def validate(db):
     return counts
 
 
+def file_digest(path):
+    digest=hashlib.sha256()
+    with path.open('rb') as stream:
+        for chunk in iter(lambda: stream.read(1024*1024), b''):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def verify_backup(source):
+    # Only check a standalone, closed snapshot. Never open the original with
+    # SQLite, create sidecars beside it, or migrate its schema.
+    source=Path(source).expanduser().resolve(strict=True)
+    if not source.is_file():
+        raise ValueError('Source must be an existing backup file')
+    def require_standalone():
+        if any(os.path.lexists(str(source)+suffix) for suffix in ('-wal','-shm','-journal')):
+            raise ValueError('Backup has SQLite sidecars; create a standalone backup first')
+    require_standalone()
+    with tempfile.TemporaryDirectory(prefix='workbench-verify-') as folder:
+        copy=Path(folder)/'check.sqlite3'
+        shutil.copyfile(source,copy)
+        digest=file_digest(copy)
+        with closing(readonly(copy)) as db:
+            if db.execute('PRAGMA journal_mode').fetchone()[0].lower()=='wal':
+                raise ValueError('Backup is in WAL mode; create a standalone backup first')
+            counts=validate(db)
+        require_standalone()
+        if file_digest(source)!=digest:
+            raise ValueError('Backup changed during verification; retry with a closed copy')
+    return {'path':str(source),'sha256':digest,'counts':counts}
+
+
 def snapshot(source, destination):
     source = Path(source).expanduser().resolve(strict=True)
     destination = Path(destination).expanduser().absolute()
@@ -89,7 +123,7 @@ def snapshot(source, destination):
             dst.commit()
         with closing(readonly(destination)) as check:
             counts = validate(check)
-        digest = hashlib.sha256(destination.read_bytes()).hexdigest()
+        digest = file_digest(destination)
         return {'path': str(destination.resolve()), 'sha256': digest, 'counts': counts}
     except BaseException:
         # Only files owned by this failed, exclusively created destination.
@@ -100,27 +134,34 @@ def snapshot(source, destination):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description='Verified data backup/restore into a NEW SQLite file; never overwrite.')
-    parser.add_argument('action', nargs='?', choices=('backup', 'restore'))
+    parser.add_argument('action', nargs='?', choices=('backup', 'restore', 'verify'))
     parser.add_argument('source', nargs='?')
     parser.add_argument('destination', nargs='?')
     args = parser.parse_args(argv)
     try:
         if args.action is None:
             print('Database backup / restore (NOT program ZIP/TXT recovery).')
-            print('1 = backup; 2 = restore to NEW database. Existing files are never replaced.')
-            action = input('Choice [1/2]: ').strip()
-            if action not in ('1','2'):
-                raise ValueError('Choose 1 or 2')
+            print('1 = backup; 2 = restore to NEW database; 3 = verify a closed backup. Existing files are never replaced.')
+            action = input('Choice [1/2/3]: ').strip()
+            if action not in ('1','2','3'):
+                raise ValueError('Choose 1, 2 or 3')
             source = input('Existing source database full path: ').strip().strip('"')
-            destination = input('NEW destination database full path (parent folder must exist): ').strip().strip('"')
-            if not source or not destination:
-                raise ValueError('Both paths are required')
+            destination = None if action=='3' else input('NEW destination database full path (parent folder must exist): ').strip().strip('"')
+            verifying = action=='3'
         else:
-            if not args.source or not args.destination:
-                raise ValueError('Both source and destination paths are required')
             source, destination = args.source, args.destination
-        result = snapshot(source, destination)
-        print('SUCCESS: independent snapshot reopened; integrity_check=ok; foreign_key_check=ok; workbench_schema=ok')
+            verifying = args.action=='verify'
+        if verifying:
+            if not source or destination:
+                raise ValueError('Verify requires only the existing backup path')
+            result=verify_backup(source)
+            print('VERIFIED: temporary copy checked; integrity_check=ok; foreign_key_check=ok; workbench_schema=ok')
+            print('Check only; no restored installation created. Compare SHA256 and counts with the original backup report.')
+        else:
+            if not source or not destination:
+                raise ValueError('Both source and destination paths are required')
+            result = snapshot(source, destination)
+            print('SUCCESS: independent snapshot reopened; integrity_check=ok; foreign_key_check=ok; workbench_schema=ok')
         print('File:', result['path'])
         print('Applications:', result['counts']['applications'], '; Jobs:', result['counts']['jobs'], '; History:', result['counts']['history'])
         print('SHA256:', result['sha256'])
