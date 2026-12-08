@@ -15,7 +15,22 @@ const applicationPageSize=150;
 let applicationLimit=applicationPageSize;
 const jobPageSize=120;
 let jobLimit=jobPageSize, jobReviewLimit=jobPageSize;
-let state=emptyState(), tab='dashboard', currentEdit=null, companyEdit=null, sourceEdit=null, search='', statusFilter='', jobSearch='', jobRoute='', jobLinkFilter='', openOnly=true, generation=0;
+// Keep only the catalogue filter choice in this tab's session storage.
+// The local database and personal data are not written by this preference.
+const jobLinkFilterKey='jobwork.catalogue.link-filter';
+function readJobLinkFilter(){
+  try{
+    const value=window.sessionStorage.getItem(jobLinkFilterKey);
+    return value==='linked'||value==='unlinked'?value:'';
+  }catch{return '';}
+}
+function rememberJobLinkFilter(value){
+  try{
+    if(value==='linked'||value==='unlinked')window.sessionStorage.setItem(jobLinkFilterKey,value);
+    else window.sessionStorage.removeItem(jobLinkFilterKey);
+  }catch{/* Filtering still works if browser storage is blocked. */}
+}
+let state=emptyState(), tab='dashboard', currentEdit=null, companyEdit=null, sourceEdit=null, search='', statusFilter='', jobSearch='', jobRoute='', jobLinkFilter=readJobLinkFilter(), openOnly=true, generation=0;
 let resumeSchema;
 let profileHasChanges=null;
 const pages=['dashboard','discovery','tracking','profile'];
@@ -330,7 +345,7 @@ function discovery(){
   const searchField=field('job-filter','search','搜索岗位',{kind:'search',value:jobSearch,placeholder:'输入公司、岗位或地点'});
   qs('input',searchField).addEventListener('input',e=>{jobSearch=e.target.value;resetJobLimits();renderJobs(jobHolder);});
   const linkField=field('job-filter','linked','台账关联',{kind:'select',value:jobLinkFilter,options:[['','全部岗位'],['unlinked','未存台账'],['linked','已存台账']]});
-  qs('select',linkField).addEventListener('change',e=>{jobLinkFilter=e.target.value;resetJobLimits();renderJobs(jobHolder);});
+  qs('select',linkField).addEventListener('change',e=>{jobLinkFilter=e.target.value;rememberJobLinkFilter(jobLinkFilter);resetJobLimits();renderJobs(jobHolder);});
   const only=node('input');only.type='checkbox';only.checked=openOnly;only.addEventListener('change',()=>{openOnly=only.checked;resetJobLimits();renderJobs(jobHolder);});
   const jobHolder=node('div');jobHolder.id='job-results';renderJobs(jobHolder);
   return [head('工作台 / 02','公司与岗位','收藏招聘入口，监测公开职位，把值得投的岗位放进台账。',[btn('检查全部招聘源',()=>mutate('/api/source/check',{},r=>checkMessage(r)),'primary')]),

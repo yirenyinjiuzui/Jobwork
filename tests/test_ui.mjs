@@ -53,9 +53,14 @@ const root=new Element('body'), nav=['dashboard','discovery','tracking','profile
 root.append(...nav);
 for(const id of ['content','main','errors','status','clock']){const el=new Element('div');el.id=id;root.append(el);}
 const document={createElement:tag=>new Element(tag),createTextNode:s=>({nodeType:3,textContent:String(s)}),querySelector:s=>root.querySelector(s),querySelectorAll:s=>nodes(root).filter(x=>matches(x,s)),body:root,hidden:false};
-function init(){
-const location={origin:host,hash:''};
-const window={handlers:{},history:{state:null,replaceState(s,t,hash){this.state=s;location.hash=hash;}},
+function makeTabStorage(){
+  const values=new Map();
+  return {getItem:key=>values.get(key)??null,setItem:(key,value)=>values.set(key,String(value)),removeItem:key=>values.delete(key)};
+}
+const tabStorage=makeTabStorage();
+function init({hash='',storage=tabStorage}={}){
+const location={origin:host,hash};
+const window={sessionStorage:storage,handlers:{},history:{state:null,replaceState(s,t,hash){this.state=s;location.hash=hash;}},
   addEventListener(event,fn){this.handlers[event]=fn;},scrollTo(){},confirm(){return true;}};
 const context={document,location,window, URL:BrowserURL,URLSearchParams,Blob,Date,Intl,FileReader:class{readAsDataURL(file){this.result='data:message/rfc822;base64,'+Buffer.from(file.content).toString('base64');this.onload();}},fetch:(p,i)=>fetch(host+p,i),setInterval(){},setTimeout,queueMicrotask,FormData:class{constructor(f){return Object.entries(f.elements).filter(([,e])=>e.type!=='file').map(([k,e])=>[k,e.value]);}}};
 vm.createContext(context);
@@ -840,6 +845,39 @@ try{
   });
   run=init();
   await main();
+  // Recreate the whole JS VM to simulate a document reload, retaining only
+  // this browser tab's sessionStorage and URL; HTTP and SQLite stay real.
+  const fixture={company:'Fictional Reload',title:'Same role',requisition:'RELOAD-X',location:'Hong Kong',career_type:'intern'};
+  const first=(await run(`request('/api/job',${JSON.stringify({...fixture,url:'https://example.invalid/reload/a'})})`)).job;
+  await run(`request('/api/job',${JSON.stringify({...fixture,url:'https://example.invalid/reload/b'})})`);
+  await run(`request('/api/job/save',{id:${first.id}})`);
+  const getResults=()=>byid('job-results').textContent;
+  const searchReload=()=>{const q=byid('job-filter-search');q.value='Fictional Reload';q.handlers.input({target:q});};
+  const checkReload=async(value,count)=>{
+    const filter=byid('job-filter-linked');filter.value=value;filter.handlers.change({target:filter});
+    assert(getResults().includes('匹配 '+count+' 个岗位'));
+    run=init({hash:'#discovery'});await run('refresh()');
+    assert.equal(byid('job-filter-linked').value,value,'same-tab reload must preserve selection');
+    searchReload();assert(getResults().includes('匹配 '+count+' 个岗位'));
+  };
+  run=init({hash:'#discovery'});await run('refresh()');searchReload();
+  await checkReload('linked',1);
+  await checkReload('unlinked',1);
+  await checkReload('',2);
+  const stateAfterReload=await run("request('/api/state')");
+  assert.equal(stateAfterReload.applications.filter(a=>a.company==='Fictional Reload').length,1);
+  const otherTab=makeTabStorage();
+  run=init({hash:'#discovery',storage:otherTab});await run('refresh()');
+  assert.equal(byid('job-filter-linked').value,'');
+  otherTab.setItem('jobwork.catalogue.link-filter','invalid');
+  run=init({hash:'#discovery',storage:otherTab});await run('refresh()');
+  assert.equal(byid('job-filter-linked').value,'');
+  run=init({hash:'#discovery',storage:{getItem:()=>{throw new Error('blocked');},setItem:()=>{throw new Error('blocked');},removeItem:()=>{throw new Error('blocked');}}});
+  await run('refresh()');searchReload();
+  assert.equal(byid('job-filter-linked').value,'');
+  const blockedFilter=byid('job-filter-linked');blockedFilter.value='linked';blockedFilter.handlers.change({target:blockedFilter});
+  assert(getResults().includes('匹配 1 个岗位'));
+  console.log('CATALOGUE RELOAD PASS: linked/unlinked/all selections restored across fresh JS contexts; storage-disabled mode stays usable.');
 }finally{
   server.kill();
   await exited;
