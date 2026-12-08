@@ -15,7 +15,7 @@ const applicationPageSize=150;
 let applicationLimit=applicationPageSize;
 const jobPageSize=120;
 let jobLimit=jobPageSize, jobReviewLimit=jobPageSize;
-let state=emptyState(), tab='dashboard', currentEdit=null, companyEdit=null, sourceEdit=null, search='', statusFilter='', jobSearch='', jobRoute='', openOnly=true, generation=0;
+let state=emptyState(), tab='dashboard', currentEdit=null, companyEdit=null, sourceEdit=null, search='', statusFilter='', jobSearch='', jobRoute='', jobLinkFilter='', openOnly=true, generation=0;
 let resumeSchema;
 let profileHasChanges=null;
 const pages=['dashboard','discovery','tracking','profile'];
@@ -329,11 +329,13 @@ function discovery(){
   qs('select',routeField).addEventListener('change',e=>{jobRoute=e.target.value;resetJobLimits();renderJobs(jobHolder);});
   const searchField=field('job-filter','search','搜索岗位',{kind:'search',value:jobSearch,placeholder:'输入公司、岗位或地点'});
   qs('input',searchField).addEventListener('input',e=>{jobSearch=e.target.value;resetJobLimits();renderJobs(jobHolder);});
+  const linkField=field('job-filter','linked','台账关联',{kind:'select',value:jobLinkFilter,options:[['','全部岗位'],['unlinked','未存台账'],['linked','已存台账']]});
+  qs('select',linkField).addEventListener('change',e=>{jobLinkFilter=e.target.value;resetJobLimits();renderJobs(jobHolder);});
   const only=node('input');only.type='checkbox';only.checked=openOnly;only.addEventListener('change',()=>{openOnly=only.checked;resetJobLimits();renderJobs(jobHolder);});
   const jobHolder=node('div');jobHolder.id='job-results';renderJobs(jobHolder);
   return [head('工作台 / 02','公司与岗位','收藏招聘入口，监测公开职位，把值得投的岗位放进台账。',[btn('检查全部招聘源',()=>mutate('/api/source/check',{},r=>checkMessage(r)),'primary')]),
     node('div','grid equal stack',card('目标公司',paragraph('添加公司官网和校招入口。','meta'),companyForm,companyFilter,companyHolder),card('招聘来源',paragraph('仅检查公开招聘接口，不登录、不绕过站点限制。','meta'),sourceForm,sourceFilter,sourceHolder)),
-    card('可投岗位',paragraph('公开招聘接口不一定提供毕业或到岗条件；职位详情和资格以原始入口为准。','meta'),node('div','inline',routeField,searchField,node('label','check',only,'只看开放岗位')),jobHolder,manualDetails)];
+    card('可投岗位',paragraph('公开招聘接口不一定提供毕业或到岗条件；职位详情和资格以原始入口为准。','meta'),node('div','inline',routeField,searchField,linkField,node('label','check',only,'只看开放岗位')),jobHolder,manualDetails)];
 }
 function checkMessage(r){
   const results=r?.results||[];
@@ -370,15 +372,17 @@ function recordSearch(query){
 }
 function resetJobLimits(){jobLimit=jobPageSize;jobReviewLimit=jobPageSize;}
 function renderJobs(target,reveal=null){
+  const appsById=new Map(state.applications.map(a=>[String(a.id),a]));
+  const appFor=j=>j.application_id==null?null:appsById.get(String(j.application_id));
   const pool=state.jobs.filter(j=>!openOnly||j.active!==false&&j.active!==0)
-    .filter(recordSearch(jobSearch));
+    .filter(recordSearch(jobSearch))
+    .filter(j=>!jobLinkFilter||(jobLinkFilter==='linked'?Boolean(appFor(j)):!appFor(j)));
   const rows=pool.filter(j=>jobRoute==='hk'?j.career_type==='intern'&&j.location_review?.hk_onsite===true:jobRoute==='cn'?j.career_type==='graduate'&&(['mainland','both'].includes(j.region)||!j.region&&mainlandCandidate(j.location)):!jobRoute||j.career_type===jobRoute);
   const review=jobRoute==='hk'?pool.filter(j=>j.career_type==='intern'&&j.location_review?.requires_review):[];
   const visible=rows.slice(0,jobLimit), visibleReview=review.slice(0,jobReviewLimit);
   target.replaceChildren(shortMeta((jobRoute==='hk'?'正文支持香港实地实习 ':'匹配 ')+rows.length+' 个岗位'+(visible.length<rows.length?' · 已显示 '+visible.length+' 个':'')));
-  const appsById=new Map(state.applications.map(a=>[String(a.id),a]));
   const renderRow=j=>{
-    const app=j.application_id==null?null:appsById.get(String(j.application_id));
+    const app=appFor(j);
     return row([node('strong','',j.title),' ',badge(typeLabels[j.career_type]||typeLabels.other),j.active===false||j.active===0?badge('已下架','closed'):null,
     app?badge('台账：'+statusName(app.status),app.status):null,
     shortMeta(j.company,'原地点：'+(j.location||'未标注'),j.requisition?'编号 '+j.requisition:null,j.deadline?'截止 '+niceDate(j.deadline):null),
@@ -387,7 +391,10 @@ function renderJobs(target,reveal=null){
     j.source_verification?.close_token?btn('核对原页后确认关闭',()=>{if(window.confirm('请先打开职位详情，确认原页明确说明此岗位已关闭。接口空列表、超时或页面打不开不算关闭证据。确认关闭「'+j.title+'」？'))return mutate('/api/job/confirm-closed',{id:j.id,token:j.source_verification.close_token,reviewed:true,evidence_url:j.url,reason:'用户核对原职位页明确显示岗位已关闭'},'已按人工核实证据关闭岗位；投递记录未改。');},'small'):null,
     j.identity_review?paragraph(j.identity_review,'meta'):null,
     j.location_review?node('div','',badge(j.location_review.requires_review?'地点待复核':j.location_review.hk_onsite?'正文支持香港实习':'地点信息'),paragraph(j.location_review.reason,'meta'),details('地点证据与来源',list(j.location_review.evidence.map(e=>row(paragraph(e.source+'：'+e.quote,'meta')))))):null,
-    j.eligibility?shortMeta('毕业要求：'+j.eligibility):null,j.start?shortMeta('到岗条件：'+j.start):null,j.description?details('查看摘要',paragraph(j.description.slice(0,600),'meta')):null],link('职位详情',j.url,'btn small'),app?btn('查看投递记录',()=>{goTrack(app);qs('#app-company')?.focus({preventScroll:true});},'small'):btn('存到投递台账',()=>mutate('/api/job/save',{id:j.id},'已存入投递台账。'),'small'));
+    j.eligibility?shortMeta('毕业要求：'+j.eligibility):null,j.start?shortMeta('到岗条件：'+j.start):null,j.description?details('查看摘要',paragraph(j.description.slice(0,600),'meta')):null],link('职位详情',j.url,'btn small'),app?btn('查看投递记录',()=>{goTrack(app);qs('#app-company')?.focus({preventScroll:true});},'small'):btn('存到投递台账',async()=>{
+      await mutate('/api/job/save',{id:j.id},'已存入投递台账。');
+      if(tab==='discovery'&&jobLinkFilter==='unlinked')qs('#job-filter-linked')?.focus({preventScroll:true});
+    },'small'));
   };
   const more=(kind,label,visibleCount,total)=>{
     if(visibleCount>=total)return null;
