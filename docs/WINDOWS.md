@@ -51,7 +51,10 @@ Chrome/Edge 扩展只需选择常用的一款，按 [扩展说明](../extension/
 ```text
 python data_snapshot.py backup "旧库完整路径" "不存在的新备份完整路径"
 python data_snapshot.py restore "备份完整路径" "不存在的新库完整路径"
+python data_snapshot.py verify "已关闭的独立备份完整路径"
 ```
+
+仅检查已生成的独立备份时，可双击 `data-tools-windows.cmd` 输入 `3`，只填备份路径。程序在临时目录检查副本的完整性、外键和工作台结构，显示记录数及 SHA256；原文件不变。请与原备份报告核对，不替代还原后的实际试用。存在 SQLite 旁文件或 WAL 模式时请先生成独立备份；临时目录需要足够空间。
 
 来源不存在不会新建空源库。目标父目录必须先创建。`restore` 同样通过 SQLite Backup API 生成新库，不替换现有库、不迁移表结构。忙碌超时或校验失败返回非零退出码，不报告成功。真实 Windows CMD/PowerShell 5.1、D 盘及扩展工具栏尚未实测；Linux 自动化不是 Windows 实测。
 
