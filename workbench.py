@@ -483,7 +483,8 @@ class Store:
                     info=json.loads(info_row[0]) if info_row else {}
                     seen=info.get('seen_at',{})
                     for j in jobs:seen[j['source_id']]=now()
-                    info.update(token=request_token,missing=missing,seen_at=seen,observed_at=now())
+                    info.update(token=request_token,missing=missing,seen_at=seen,observed_at=now(),
+                                returned=[j['source_id'] for j in jobs])
                     db.execute('INSERT INTO settings(key,value) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value',
                         ('source_review:'+str(src['id']),json.dumps(info,ensure_ascii=False)))
                 for item in changes['jobs']:
@@ -727,6 +728,8 @@ class Store:
             source_map={r['id']:r for r in self.rows(db,'SELECT * FROM sources')}
             reviews={int(r['key'].split(':')[1]):json.loads(r['value']) for r in db.execute("SELECT key,value FROM settings WHERE key LIKE 'source_review:%'")}
             polls={int(r['key'].split(':')[1]):r['value'] for r in db.execute("SELECT key,value FROM settings WHERE key LIKE 'source_check:%'")}
+            returned_by_source={source_id:set(info['returned']) for source_id,info in reviews.items()
+                                if isinstance(info.get('returned'),list)}
             # Keep the original catalogue ordering and cap candidates at nine:
             # at most one entry is the current job, leaving eight other matches.
             title_index, req_index, identity_keys = {}, {}, {}
@@ -747,7 +750,13 @@ class Store:
                     closed=info.get('closed_at',{}).get(job['source_id'],'')
                     expired=not last or (datetime.now(timezone.utc)-datetime.fromisoformat(last)).total_seconds()>86400
                     pending=job['id'] in info.get('missing',[])
-                    uncertain=bool(src['last_error'] or expired or pending)
+                    # A partial response can verify the jobs it actually returned
+                    # even while absent jobs remain uncertain. A later failed or
+                    # pending request invalidates the previous observation.
+                    current_snapshot=bool(info.get('token') and polls.get(src['id'])==info['token'])
+                    returned=(job['source_id'] in returned_by_source[src['id']]
+                              if src['id'] in returned_by_source else not src['last_error'])
+                    uncertain=bool(not current_snapshot or not returned or expired or pending)
                     job['source_verification']={'uncertain':uncertain,'last_seen':last,'closed_confirmed_at':closed,
                         'message':('本次暂不可核实；保留最后记录状态。' if uncertain else '本次接口返回了此岗位。')+' 最后记录：'+('开放' if job['active'] else '关闭')+'；上次接口见到：'+(last or '旧记录未记录时间'),
                         'closure_evidence':info.get('closure_evidence',{}).get(str(job['id'])),
