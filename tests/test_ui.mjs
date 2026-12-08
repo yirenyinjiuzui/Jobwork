@@ -53,9 +53,14 @@ const root=new Element('body'), nav=['dashboard','discovery','tracking','profile
 root.append(...nav);
 for(const id of ['content','main','errors','status','clock']){const el=new Element('div');el.id=id;root.append(el);}
 const document={createElement:tag=>new Element(tag),createTextNode:s=>({nodeType:3,textContent:String(s)}),querySelector:s=>root.querySelector(s),querySelectorAll:s=>nodes(root).filter(x=>matches(x,s)),body:root,hidden:false};
-function init(){
-const location={origin:host,hash:''};
-const window={handlers:{},history:{state:null,replaceState(s,t,hash){this.state=s;location.hash=hash;}},
+function makeTabStorage(){
+  const values=new Map();
+  return {getItem:key=>values.get(key)??null,setItem:(key,value)=>values.set(key,String(value)),removeItem:key=>values.delete(key)};
+}
+const tabStorage=makeTabStorage();
+function init({hash='',storage=tabStorage}={}){
+const location={origin:host,hash};
+const window={sessionStorage:storage,handlers:{},history:{state:null,replaceState(s,t,hash){this.state=s;location.hash=hash;}},
   addEventListener(event,fn){this.handlers[event]=fn;},scrollTo(){},confirm(){return true;}};
 const context={document,location,window, URL:BrowserURL,URLSearchParams,Blob,Date,Intl,FileReader:class{readAsDataURL(file){this.result='data:message/rfc822;base64,'+Buffer.from(file.content).toString('base64');this.onload();}},fetch:(p,i)=>fetch(host+p,i),setInterval(){},setTimeout,queueMicrotask,FormData:class{constructor(f){return Object.entries(f.elements).filter(([,e])=>e.type!=='file').map(([k,e])=>[k,e.value]);}}};
 vm.createContext(context);
@@ -479,8 +484,22 @@ async function main(){
   assert(searchJobs('I-2 Fictional UI Identity').includes('编号 I-2'));
   assert(!byid('job-results').textContent.includes('编号 I-1'));
   searchJobs('Fictional UI Identity');
+  const setCatalogueLinkFilter=value=>{const filter=byid('job-filter-linked');assert(filter,'catalogue needs a linked/unlinked filter');filter.value=value;filter.handlers.change({target:filter});};
+  setCatalogueLinkFilter('linked');
+  assert(byid('job-results').textContent.includes('匹配 0 个岗位'));
+  setCatalogueLinkFilter('unlinked');
+  assert(byid('job-results').textContent.includes('匹配 5 个岗位'));
+  const firstUnlinked=nodes(byid('job-results')).find(n=>n.tagName==='button'&&n.textContent==='存到投递台账');
+  await firstUnlinked.handlers.click();
+  assert(byid('job-results').textContent.includes('匹配 4 个岗位'));
+  assert.equal(document.activeElement.id,'job-filter-linked');
+  setCatalogueLinkFilter('linked');
+  assert(byid('job-results').textContent.includes('匹配 1 个岗位'));
+  assert.equal(nodes(byid('job-results')).filter(n=>n.tagName==='button'&&n.textContent==='查看投递记录').length,1);
+  assert.equal(byid('job-filter-search').value,'Fictional UI Identity');
+  setCatalogueLinkFilter('');
   const saveButtons=nodes(byid('job-results')).filter(n=>n.tagName==='button'&&n.textContent==='存到投递台账');
-  assert.equal(saveButtons.length,5);
+  assert.equal(saveButtons.length,4);
   for(const button of saveButtons)await button.handlers.click();
   let identityState=await run("request('/api/state')");
   let identityApps=identityState.applications.filter(a=>a.company==='Fictional UI Identity');
@@ -760,6 +779,18 @@ async function main(){
   await nodes(lastReviewRow).find(n=>n.tagName==='button'&&n.textContent==='存到投递台账').handlers.click();
   const savedReview=(await run("request('/api/state')")).applications.find(a=>a.requisition==='REVIEW-0');
   assert.equal(savedReview.title,'Discovery Pagination Review 000');
+  setCatalogueLinkFilter('linked');
+  assert(jobResults().textContent.includes('正文支持香港实地实习 0 个岗位'));
+  assert(reviewResults().textContent.includes('地点待复核（不计入香港实地实习）：1 个'));
+  assert(reviewResults().textContent.includes('Discovery Pagination Review 000'));
+  await run('refresh()');
+  assert.equal(byid('job-filter-linked').value,'linked');
+  assert.equal(byid('job-filter-route').value,'hk');
+  setCatalogueLinkFilter('unlinked');
+  assert(reviewResults().textContent.includes('地点待复核（不计入香港实地实习）：120 个'));
+  assert(!reviewResults().textContent.includes('Discovery Pagination Review 000'));
+  setCatalogueLinkFilter('');
+
   const allRegions=byid('job-filter-route');allRegions.value='';allRegions.handlers.change({target:allRegions});
   assert(jobResults().textContent.includes('匹配 242 个岗位'));
   assert(!jobResults().textContent.includes('Discovery Pagination Confirmed 000'),'changing route restores first page');
@@ -814,6 +845,39 @@ try{
   });
   run=init();
   await main();
+  // Recreate the whole JS VM to simulate a document reload, retaining only
+  // this browser tab's sessionStorage and URL; HTTP and SQLite stay real.
+  const fixture={company:'Fictional Reload',title:'Same role',requisition:'RELOAD-X',location:'Hong Kong',career_type:'intern'};
+  const first=(await run(`request('/api/job',${JSON.stringify({...fixture,url:'https://example.invalid/reload/a'})})`)).job;
+  await run(`request('/api/job',${JSON.stringify({...fixture,url:'https://example.invalid/reload/b'})})`);
+  await run(`request('/api/job/save',{id:${first.id}})`);
+  const getResults=()=>byid('job-results').textContent;
+  const searchReload=()=>{const q=byid('job-filter-search');q.value='Fictional Reload';q.handlers.input({target:q});};
+  const checkReload=async(value,count)=>{
+    const filter=byid('job-filter-linked');filter.value=value;filter.handlers.change({target:filter});
+    assert(getResults().includes('匹配 '+count+' 个岗位'));
+    run=init({hash:'#discovery'});await run('refresh()');
+    assert.equal(byid('job-filter-linked').value,value,'same-tab reload must preserve selection');
+    searchReload();assert(getResults().includes('匹配 '+count+' 个岗位'));
+  };
+  run=init({hash:'#discovery'});await run('refresh()');searchReload();
+  await checkReload('linked',1);
+  await checkReload('unlinked',1);
+  await checkReload('',2);
+  const stateAfterReload=await run("request('/api/state')");
+  assert.equal(stateAfterReload.applications.filter(a=>a.company==='Fictional Reload').length,1);
+  const otherTab=makeTabStorage();
+  run=init({hash:'#discovery',storage:otherTab});await run('refresh()');
+  assert.equal(byid('job-filter-linked').value,'');
+  otherTab.setItem('jobwork.catalogue.link-filter','invalid');
+  run=init({hash:'#discovery',storage:otherTab});await run('refresh()');
+  assert.equal(byid('job-filter-linked').value,'');
+  run=init({hash:'#discovery',storage:{getItem:()=>{throw new Error('blocked');},setItem:()=>{throw new Error('blocked');},removeItem:()=>{throw new Error('blocked');}}});
+  await run('refresh()');searchReload();
+  assert.equal(byid('job-filter-linked').value,'');
+  const blockedFilter=byid('job-filter-linked');blockedFilter.value='linked';blockedFilter.handlers.change({target:blockedFilter});
+  assert(getResults().includes('匹配 1 个岗位'));
+  console.log('CATALOGUE RELOAD PASS: linked/unlinked/all selections restored across fresh JS contexts; storage-disabled mode stays usable.');
 }finally{
   server.kill();
   await exited;
