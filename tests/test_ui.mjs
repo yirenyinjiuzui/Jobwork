@@ -794,6 +794,26 @@ async function main(){
     assert.equal(focusable?.tagName,'summary');
     assert.equal(focusable?.textContent,'地点证据与来源','the next natural Tab target belongs to the first new result');
   };
+  const sortRows=[];
+  for(const [name,deadline,confirmed] of [
+    ['Late','2026-12-15',true],['Unknown','',true],['Early exact','2026-12-10T03:00Z',true],
+    ['Early day','2026-12-10',true],['Early later','2026-12-10T12:00+08:00',true],
+    ['Review late','2026-12-15',false],['Review early','2026-12-10',false]
+  ]){
+    const job=(await run(`request('/api/job',${JSON.stringify({company:'Fictional Deadline Sort',title:name,deadline,career_type:'intern',location:'Hong Kong',description:confirmed?'The internship is based in Hong Kong.':'',url:'https://example.invalid/sort/'+encodeURIComponent(name)})})`)).job;
+    sortRows.push(job);
+  }
+  await run('refresh()');
+  searchJobs('Fictional Deadline Sort');
+  const jobSort=byid('job-filter-sort');
+  const chooseJobSort=value=>{jobSort.value=value;jobSort.handlers.change({target:jobSort});};
+  const orderedTitles=target=>visibleJobs(target).map(row=>nodes(row).find(n=>n.tagName==='strong').textContent);
+  chooseJobSort('deadline-asc');
+  assert.deepEqual(orderedTitles(jobResults().children.find(n=>n.tagName==='ul')),['Early exact','Early later','Early day','Late','Unknown']);
+  assert.deepEqual(orderedTitles(reviewResults()),['Review early','Review late']);
+  chooseJobSort('');
+  assert.deepEqual(orderedTitles(jobResults().children.find(n=>n.tagName==='ul')),['Early later','Early day','Early exact','Unknown','Late']);
+  searchJobs('Discovery Pagination');
   assert(confirmedResults().includes('121 个岗位'));
   assert(reviewResults().textContent.includes('121 个'));
   assert(!confirmedResults().includes('Discovery Pagination Confirmed 000'));
@@ -806,6 +826,11 @@ async function main(){
   assert(reviewResults().textContent.includes('Discovery Pagination Review 000'));
   assertNewlyRevealedFocus(reviewResults(),120,'Discovery Pagination Review 000');
   assert(!nodes(jobResults()).some(n=>n.tagName==='button'&&n.textContent.startsWith('显示更多')));
+  chooseJobSort('deadline-asc');
+  assert.equal(visibleJobs(jobResults().children.find(n=>n.tagName==='ul')).length,120);
+  assert.equal(visibleJobs(reviewResults()).length,120);
+  chooseJobSort('');
+  await click('显示更多岗位');await click('显示更多待复核岗位');
   await run('refresh()');
   assert(confirmedResults().includes('Discovery Pagination Confirmed 000'),'refresh retains expanded results');
   assert(reviewResults().textContent.includes('Discovery Pagination Review 000'));
