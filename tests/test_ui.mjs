@@ -81,6 +81,14 @@ async function main(){
   assert(reminderCard.textContent.includes('Fictional Older 0'));
   const remainingAlerts=nodes(reminderCard).find(e=>e.tagName==='details'&&e.textContent.includes('条提醒'));
   assert(remainingAlerts?.textContent.includes('Fictional Older 12'));
+  remainingAlerts.open=true;
+  run("state.notifications=state.notifications.slice(1);render()");
+  let currentAlerts=nodes(root).find(e=>e.tagName==='details'&&e.textContent.includes('条提醒'));
+  assert.equal(currentAlerts.open,true,'alert overflow must stay expanded after dashboard updates');
+  currentAlerts.open=false;
+  run('render()');
+  currentAlerts=nodes(root).find(e=>e.tagName==='details'&&e.textContent.includes('条提醒'));
+  assert.equal(Boolean(currentAlerts.open),false,'manual collapse must be preserved');
   assert(nodes(reminderCard).some(n=>n.tagName==='button'&&n.textContent==='全部标为已读'));
   await run('refresh()');
 
@@ -92,6 +100,12 @@ async function main(){
   const more=nodes(queueCard).find(e=>e.tagName==='details'&&e.textContent.includes('其余 1 条待办'));
   assert(more && more.textContent.includes('Queue task 9'));
   assert(!more.textContent.includes('Queue task 8'));
+  more.open=true;
+  run("state.today.push({id:10,company:'Fictional Queue',title:'Intern 10',status:'assessment',next_action:'Queue task 10'});render()");
+  const refreshedMore=nodes(root).find(e=>e.tagName==='details'&&e.textContent.includes('其余 2 条待办'));
+  assert.equal(refreshedMore.open,true,'an opened task queue must remain open after refresh');
+  assert(refreshedMore.textContent.includes('Queue task 10'));
+  run("state.today=state.today.slice(0,9);render()");
   assert(nodes(root).some(e=>e.className==='stat'&&e.textContent==='9当前待办'));
   await run('refresh()');
 
