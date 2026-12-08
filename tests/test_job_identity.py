@@ -47,6 +47,16 @@ class IdentityTests(unittest.TestCase):
    self.s.save_application({**aa,'status':'interview','title':'Edited title'})
    self.s.save_application({**bb,'status':'closed'})
    self.assertEqual(self.s.save_job_as_application(a['id'])['status'],'interview');self.assertEqual(self.s.save_job_as_application(b['id'])['status'],'closed')
+ def test_catalogue_exposes_only_confirmed_application_link(self):
+  a=self.s.save_job(self.base)
+  b=self.s.save_job({**self.base,'url':'https://another.invalid/jobs/A'})
+  app=self.s.save_job_as_application(a['id'])
+  self.s.save_application({'id':app['id'],'status':'interview'})
+  jobs={j['id']:j for j in Store(self.s.file).state()['jobs']}
+  self.assertEqual(jobs[a['id']]['application_id'],app['id'])
+  self.assertIsNone(jobs[b['id']]['application_id'])
+  self.assertEqual(self.s.save_job_as_application(a['id'])['id'],app['id'])
+
  def test_no_id_page_tracking_duplicate_and_functional_query_separate(self):
   d={**self.base,'requisition':'','url':'https://example.invalid/jobs?job=1&utm_source=x'}
   a=self.s.save_job(d);b=self.s.save_job({**d,'url':'https://example.invalid/jobs?job=1&utm_source=y'})
