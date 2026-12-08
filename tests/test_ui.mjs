@@ -69,6 +69,16 @@ const text=()=>byid('content').textContent;
 const submit=async(field)=>{const e=byid(field);const form=nodes(root).find(x=>x.tagName==='form'&&nodes(x).includes(e));assert(form,'form for '+field);form.handlers.submit({preventDefault(){}});for(let i=0;i<100;i++){if(!run('pendingActions'))return;await new Promise(r=>setTimeout(r,15));}throw Error('form timeout');};
 async function main(){
   await run('refresh()');assert(text().includes('今天先做什么'));
+  run(`state.notifications=Array.from({length:250},(_,i)=>({id:300-i,title:'Fictional Recent '+i,read:1}));state.older_unread_notifications=Array.from({length:13},(_,i)=>({id:50-i,title:'Fictional Older '+i,read:0}));state.unread_notification_count=13;render()`);
+  const reminderCard=nodes(root).find(e=>e.tagName==='section'&&e.textContent.includes('岗位提醒'));
+  assert(reminderCard);
+  assert(nodes(root).some(e=>e.className==='stat'&&e.textContent==='13未读开招提醒'));
+  assert(reminderCard.textContent.includes('Fictional Older 0'));
+  const remainingAlerts=nodes(reminderCard).find(e=>e.tagName==='details'&&e.textContent.includes('条提醒'));
+  assert(remainingAlerts?.textContent.includes('Fictional Older 12'));
+  assert(nodes(reminderCard).some(n=>n.tagName==='button'&&n.textContent==='全部标为已读'));
+  await run('refresh()');
+
   // The full server queue drives the count; the first eight stay visible,
   // with every remaining actionable record available without leaving home.
   run(`state.today=Array.from({length:9},(_,i)=>({id:i+1,company:'Fictional Queue',title:'Intern '+(i+1),status:'assessment',next_action:'Queue task '+(i+1)}));render()`);
