@@ -107,6 +107,12 @@ async function main(){
   assert(refreshedMore.textContent.includes('Queue task 10'));
   run("state.today=state.today.slice(0,9);render()");
   assert(nodes(root).some(e=>e.className==='stat'&&e.textContent==='9当前待办'));
+  run("state.today[0].assessment_tasks=[{id:'Date only',deadline:'2026-12-10',precision:'date',completed:false},{id:'No date',completed:false},{id:'Completed',deadline:'2026-12-11',completed:true}];render()");
+  const missingTimes=byid('dashboard-assessments-1').textContent;
+  assert(missingTimes.includes('Date only：2026-12-10（未注明时刻）'));
+  assert(missingTimes.includes('No date：截止日期待确认'));
+  assert(!missingTimes.includes('Completed'));
+  assert(missingTimes.includes('2 项已识别待完成测评'));
   await run('refresh()');
 
   await click('载入演示记录');assert(text().includes('预留 60 分钟完成网测'));
@@ -584,6 +590,13 @@ async function main(){
     assert.equal((await loopCurrent()).deadline,'2026-11-06T10:00+08:00');
   }
   await loopPreview('07-second-test');await submit('review-status');
+  run("setTab('dashboard')");
+  const dashboardAssessment=()=>nodes(byid('content')).find(n=>n.id==='dashboard-assessments-'+loopApp.id);
+  assert(dashboardAssessment()?.textContent.includes('2 项已识别待完成测评'));
+  assert(dashboardAssessment().textContent.includes('LOOP-TEST-1'));
+  assert(dashboardAssessment().textContent.includes('LOOP-TEST-2'));
+  assert(dashboardAssessment().textContent.includes('推算'));
+  assert(dashboardAssessment().textContent.includes('2026/11/08'));
   await loopPreview('08-completed-first');
   assert.equal(byid('review-status').value,'waiting');
   await submit('review-status');assert.equal((await loopCurrent()).status,'assessment');
@@ -592,8 +605,13 @@ async function main(){
   assert.equal((await loopCurrent()).deadline,'2026-11-08T12:00+08:00');
   assert((await loopCurrent()).assessment_tasks.find(t=>t.id==='LOOP-TEST-1').completed);
   assert(!(await loopCurrent()).assessment_tasks.find(t=>t.id==='LOOP-TEST-2').completed);
+  run("setTab('dashboard')");
+  assert(dashboardAssessment()?.textContent.includes('1 项已识别待完成测评'));
+  assert(!dashboardAssessment().textContent.includes('LOOP-TEST-1'));
+  assert(dashboardAssessment().textContent.includes('LOOP-TEST-2'));
   await loopPreview('09-completed-second');byid('review-assessment_completion_confirmed').checked=true;await submit('review-status');
   assert.equal((await loopCurrent()).status,'waiting');assert.equal((await loopCurrent()).deadline,'');
+  run("setTab('dashboard')");assert(!dashboardAssessment());
   await loopPreview('08-completed-first');byid('review-assessment_completion_confirmed').checked=true;await submit('review-status');
   assert(byid('status').textContent.includes('已导入过'));
   await loopPreview('03-extension');byid('review-same_assessment_confirmed').checked=true;await submit('review-status');
