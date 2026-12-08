@@ -19,6 +19,32 @@ class VerificationTests(unittest.TestCase):
   self.assertEqual(r['closed'],0);self.assertEqual(r['unverified'],1);self.assertTrue(self.jobs()[0]['active']);self.assertTrue(self.jobs()[0]['source_verification']['uncertain'])
   self.assertEqual(self.s.applications()[0],app);self.assertEqual(self.s.state()['notifications'],[])
   r=self.check([self.a]);self.assertEqual(r['reopened'],0);self.assertFalse(self.jobs()[0]['source_verification']['uncertain'])
+ def test_partial_snapshot_distinguishes_returned_from_absent_jobs(self):
+  self.check([self.a,self.b]);self.check([self.a])
+  jobs={j['requisition']:j for j in self.jobs()}
+  self.assertFalse(jobs['A-1']['source_verification']['uncertain'])
+  self.assertIn('本次接口返回',jobs['A-1']['source_verification']['message'])
+  self.assertTrue(jobs['B-2']['source_verification']['uncertain'])
+  self.assertTrue(jobs['B-2']['active'])
+  self.assertIn('暂不可核实',self.s.state()['sources'][0]['last_error'])
+  with patch('discovery.fetch_jobs',side_effect=TimeoutError('synthetic offline')):
+   self.s.check_sources(self.src['id'])
+  self.assertTrue(all(j['source_verification']['uncertain'] for j in self.jobs()))
+  self.check([self.a,self.b])
+  self.assertTrue(all(not j['source_verification']['uncertain'] for j in self.jobs()))
+  self.assertEqual(self.s.state()['notifications'],[])
+ def test_confirmed_closure_is_not_claimed_as_returned_by_later_snapshot(self):
+  self.check([self.a,self.b]);self.check([self.a])
+  b=next(j for j in self.jobs() if j['requisition']=='B-2')
+  self.s.confirm_job_closed(dict(id=b['id'],token=b['source_verification']['close_token'],reviewed=True,evidence_url=b['url'],reason='Synthetic original page confirms closure'))
+  self.check([self.a])
+  jobs={j['requisition']:j for j in self.jobs()}
+  self.assertFalse(jobs['A-1']['source_verification']['uncertain'])
+  self.assertFalse(jobs['B-2']['active'])
+  self.assertNotIn('本次接口返回',jobs['B-2']['source_verification']['message'])
+  self.assertTrue(jobs['B-2']['source_verification']['closure_evidence'])
+  self.assertEqual(self.check([self.a,self.b])['reopened'],1)
+  self.assertFalse(next(j for j in self.jobs() if j['requisition']=='B-2')['source_verification']['uncertain'])
  def test_first_empty_is_unknown_not_confirmed_no_hiring(self):
   self.check([]);self.assertFalse(self.s.state()['sources'][0]['initialized']);self.assertIn('暂不可核实',self.s.state()['sources'][0]['last_error'])
   self.assertTrue(self.check([self.a])['baseline'])
