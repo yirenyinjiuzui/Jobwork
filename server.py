@@ -175,11 +175,17 @@ class Handler(BaseHTTPRequestHandler):
                 self.reply(self.server.store.history(parse_qs(p.query).get('id',[''])[0]))
             elif p.path=='/api/export':
                 self.export(parse_qs(p.query, keep_blank_values=True))
-            elif p.path=='/api/calendar/all':
+            elif p.path in ('/api/calendar/all','/api/calendar/filtered'):
                 from calendar_export import export_applications
                 rows,namespace=self.server.store.calendar_rows()
+                filtered=p.path=='/api/calendar/filtered'
+                if filtered:
+                    rows,active=self.filter_application_rows(rows,parse_qs(p.query,keep_blank_values=True))
+                    if not active:
+                        raise ValueError('请先设置投递筛选条件')
+                filename='job-dates-filtered.ics' if filtered else 'job-dates.ics'
                 self.send_content(export_applications(rows,namespace),'text/calendar; charset=utf-8',
-                    extra={'Content-Disposition':'attachment; filename="job-dates.ics"'})
+                    extra={'Content-Disposition':f'attachment; filename="{filename}"'})
             elif p.path=='/api/calendar':
                 from calendar_export import export_application
                 id=int(parse_qs(p.query).get('id',[''])[0])
@@ -197,7 +203,8 @@ class Handler(BaseHTTPRequestHandler):
         except (ValueError,TypeError) as e:
             self.reply({'error':str(e)},400)
 
-    def export(self, query):
+    @staticmethod
+    def filter_application_rows(rows,query):
         status=query.get('status',[''])[0]
         search=query.get('q',[''])[0]
         career_type=query.get('career_type',[''])[0]
@@ -210,11 +217,15 @@ class Handler(BaseHTTPRequestHandler):
             return unicodedata.normalize('NFKC', str(value or '')).lower()
         # JavaScript whitespace includes BOM but not Python-only control separators.
         terms=[term for term in re.split(r'[ \t\n\r\v\f\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]+',normalize(search)) if term]
-        rows=self.server.store.applications()
-        if status or career_type or terms:
+        active=bool(status or career_type or terms)
+        if active:
             rows=[row for row in rows if (not status or row['status']==status)
                   and (not career_type or row['career_type']==career_type)
                   and all(any(term in normalize(row.get(field)) for field in ('company','title','location','requisition','resume_label')) for term in terms)]
+        return rows,active
+
+    def export(self, query):
+        rows,active=self.filter_application_rows(self.server.store.applications(),query)
         output=io.StringIO()
         writer=csv.writer(output)
         fields=('company','title','requisition','location','career_type','status','deadline','interview_at','next_action','source_url','resume_label','updated_at','interview_reply_by','submitted_at','follow_up_on')
@@ -224,7 +235,7 @@ class Handler(BaseHTTPRequestHandler):
             return "'"+value if value.lstrip().startswith(('=','+','-','@')) or value.startswith(('\t','\r','\n')) else value
         for row in rows:
             writer.writerow([safe_cell(row.get(f)) for f in fields])
-        self.send_content(output.getvalue().encode('utf-8-sig'),'text/csv; charset=utf-8',extra={'Content-Disposition':'attachment; filename="'+('applications-filtered.csv' if status or career_type or terms else 'applications.csv')+'"'})
+        self.send_content(output.getvalue().encode('utf-8-sig'),'text/csv; charset=utf-8',extra={'Content-Disposition':'attachment; filename="'+('applications-filtered.csv' if active else 'applications.csv')+'"'})
 
     def do_POST(self):
         if not self.allowed_request(write=True):

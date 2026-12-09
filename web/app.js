@@ -570,7 +570,11 @@ function renderApplications(target,revealFrom=null){
     const url='/api/export?q='+encodeURIComponent(search)+'&status='+encodeURIComponent(statusFilter)+'&career_type='+encodeURIComponent(applicationTypeFilter);
     const exportLink=link('导出筛选结果 CSV（'+rows.length+' 条）',url,'btn small');
     exportLink.removeAttribute('target');
-    target.append(node('div','actions',exportLink,paragraph('包含全部匹配记录，不限当前显示数量；显示排序不改变导出顺序。','subtle')));
+    const calendarCount=rows.filter(hasCalendarDates).length;
+    const filteredCalendar=calendarCount?link('导出筛选日程 (.ics，'+calendarCount+' 条投递)','/api/calendar/filtered'+url.slice(url.indexOf('?')),'btn small'):null;
+    filteredCalendar?.removeAttribute('target');
+    if(filteredCalendar)filteredCalendar.title='仅包含匹配投递的现有日程；重复导入可能产生重复日程';
+    target.append(node('div','actions',exportLink,filteredCalendar,paragraph('包含全部匹配记录，不限当前显示数量；显示排序不改变导出顺序。'+(calendarCount?' 筛选日程仅包含匹配投递中可导出的日程（含过去日期），不自动同步。':''),'subtle')));
   }
   if(applicationView==='board')target.append(applicationBoard(visible,target,rows));
   else target.append(list(visible.map(a=>{const item=row([node('strong','',a.title),' ',badge(statusName(a.status),a.status),
