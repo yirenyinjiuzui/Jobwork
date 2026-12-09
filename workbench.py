@@ -561,13 +561,22 @@ class Store:
             else:
                 db.execute('UPDATE notifications SET read=1 WHERE id=?',(int(id),))
 
+    @staticmethod
+    def _calendar_application(db, app):
+        import assessment_tasks
+        if app['status']=='assessment':
+            tasks=list(assessment_tasks.load(db,app).values())
+            if tasks:
+                app['assessment_tasks']=tasks
+        return app
+
     def calendar_rows(self):
         with self.connect() as db:
-            return self.rows(db,'SELECT * FROM applications ORDER BY id'), db.execute("SELECT value FROM settings WHERE key='calendar_id'").fetchone()[0]
+            return [self._calendar_application(db,app) for app in self.rows(db,'SELECT * FROM applications ORDER BY id')], db.execute("SELECT value FROM settings WHERE key='calendar_id'").fetchone()[0]
 
     def calendar_row(self,id):
         with self.connect() as db:
-            return self.record(db,'applications',id), db.execute("SELECT value FROM settings WHERE key='calendar_id'").fetchone()[0]
+            return self._calendar_application(db,self.record(db,'applications',id)), db.execute("SELECT value FROM settings WHERE key='calendar_id'").fetchone()[0]
 
     def history(self,id):
         with self.connect() as db:
