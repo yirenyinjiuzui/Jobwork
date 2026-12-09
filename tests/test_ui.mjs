@@ -1062,6 +1062,35 @@ try{
   await checkReload('linked',1);
   await checkReload('unlinked',1);
   await checkReload('',2);
+  // Reset the catalogue after a combination of filters, without losing sort or form input.
+  const linked=byid('job-filter-linked');linked.value='linked';linked.handlers.change({target:linked});
+  const route=byid('job-filter-route');route.value='graduate';route.handlers.change({target:route});
+  const sort=byid('job-filter-sort');sort.value='deadline-asc';sort.handlers.change({target:sort});
+  const only=nodes(root).find(n=>n.tagName==='input'&&n.type==='checkbox');assert(only);only.checked=false;only.handlers.change({target:only});
+  byid('manual-job').open=true;
+  byid('job-title').value='Unsaved fictional job';
+  run('jobLimit=240;jobReviewLimit=240');
+  const beforeReset=await run("request('/api/state')");
+  assert(getResults().includes('匹配 0 个岗位'));
+  await click('恢复默认筛选');
+  assert.equal(byid('job-filter-search').value,'');
+  assert.equal(byid('job-filter-route').value,'');
+  assert.equal(byid('job-filter-linked').value,'');
+  assert.equal(only.checked,true);
+  assert.equal(byid('job-filter-sort').value,'deadline-asc');
+  assert.equal(byid('job-title').value,'Unsaved fictional job');
+  assert.equal(byid('manual-job').open,true);
+  assert.equal(document.activeElement,byid('job-filter-search'));
+  assert.equal(tabStorage.getItem('jobwork.catalogue.link-filter'),null);
+  assert.equal(run('jobLimit'),120);
+  assert.equal(run('jobReviewLimit'),120);
+  const afterReset=await run("request('/api/state')");
+  assert.deepEqual(afterReset.jobs,beforeReset.jobs);
+  assert.deepEqual(afterReset.applications,beforeReset.applications);
+  searchReload();assert(getResults().includes('匹配 2 个岗位'));
+  run=init({hash:'#discovery'});await run('refresh()');
+  assert.equal(byid('job-filter-linked').value,'');
+
   const stateAfterReload=await run("request('/api/state')");
   assert.equal(stateAfterReload.applications.filter(a=>a.company==='Fictional Reload').length,1);
   const otherTab=makeTabStorage();
@@ -1075,6 +1104,9 @@ try{
   assert.equal(byid('job-filter-linked').value,'');
   const blockedFilter=byid('job-filter-linked');blockedFilter.value='linked';blockedFilter.handlers.change({target:blockedFilter});
   assert(getResults().includes('匹配 1 个岗位'));
+  await click('恢复默认筛选');searchReload();
+  assert(getResults().includes('匹配 2 个岗位'),'reset works with blocked session storage');
+  console.log('CATALOGUE RESET PASS: combined filters reset, sort and unsaved entry preserved, no writes, reload and blocked storage.');
   console.log('CATALOGUE RELOAD PASS: linked/unlinked/all selections restored across fresh JS contexts; storage-disabled mode stays usable.');
 }finally{
   server.kill();
