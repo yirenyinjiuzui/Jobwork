@@ -24,7 +24,7 @@ import unicodedata
 from urllib.parse import parse_qs, urlsplit
 import webbrowser
 
-from workbench import Store, HK, STATUS, ProfileConflict, safe_url, normalized
+from workbench import Store, HK, STATUS, TYPES, ProfileConflict, safe_url, normalized
 
 ROOT = Path(__file__).resolve().parent
 ASSETS = {
@@ -200,6 +200,9 @@ class Handler(BaseHTTPRequestHandler):
     def export(self, query):
         status=query.get('status',[''])[0]
         search=query.get('q',[''])[0]
+        career_type=query.get('career_type',[''])[0]
+        if career_type and career_type not in TYPES:
+            raise ValueError('无效的岗位类型筛选')
         if status and status not in STATUS:
             raise ValueError('无效的投递状态筛选')
         # Match the UI's NFKC/lowercase, AND across words, OR across fields.
@@ -208,8 +211,9 @@ class Handler(BaseHTTPRequestHandler):
         # JavaScript whitespace includes BOM but not Python-only control separators.
         terms=[term for term in re.split(r'[ \t\n\r\v\f\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]+',normalize(search)) if term]
         rows=self.server.store.applications()
-        if status or terms:
+        if status or career_type or terms:
             rows=[row for row in rows if (not status or row['status']==status)
+                  and (not career_type or row['career_type']==career_type)
                   and all(any(term in normalize(row.get(field)) for field in ('company','title','location','requisition')) for term in terms)]
         output=io.StringIO()
         writer=csv.writer(output)
@@ -220,7 +224,7 @@ class Handler(BaseHTTPRequestHandler):
             return "'"+value if value.lstrip().startswith(('=','+','-','@')) or value.startswith(('\t','\r','\n')) else value
         for row in rows:
             writer.writerow([safe_cell(row.get(f)) for f in fields])
-        self.send_content(output.getvalue().encode('utf-8-sig'),'text/csv; charset=utf-8',extra={'Content-Disposition':'attachment; filename="'+('applications-filtered.csv' if status or terms else 'applications.csv')+'"'})
+        self.send_content(output.getvalue().encode('utf-8-sig'),'text/csv; charset=utf-8',extra={'Content-Disposition':'attachment; filename="'+('applications-filtered.csv' if status or career_type or terms else 'applications.csv')+'"'})
 
     def do_POST(self):
         if not self.allowed_request(write=True):

@@ -373,17 +373,28 @@ class API(unittest.TestCase):
         prefix='Fictional Filtered CSV Lab'
         for index in range(151):
             self.post('/api/application',dict(company=prefix,title='Data Intern',location='Hong Kong',
-                requisition=f'FILTER-{index:03}',status='interview'))
+                requisition=f'FILTER-{index:03}',status='interview',career_type='intern'))
         self.post('/api/application',dict(company=prefix,title='Data Intern',location='Hong Kong',requisition='FILTER-WAIT',status='waiting'))
         self.post('/api/application',dict(company='Fictional Other',title='Data Intern',location='Hong Kong',requisition='FILTER-OTHER',status='interview'))
+        self.post('/api/application',dict(company=prefix,title='Graduate role',location='Hong Kong',requisition='FILTER-GRAD',status='interview',career_type='graduate'))
         def download(**params):
             with urlopen(self.url+'/api/export?'+urlencode(params),timeout=4) as response:
                 return response.headers['Content-Disposition'], list(csv.DictReader(StringIO(response.read().decode('utf-8-sig'))))
         name, rows=download(q='ＣＳＶ　ＦＩＬＴＥＲＥＤ  Hong',status='interview')
         self.assertIn('applications-filtered.csv',name)
-        self.assertEqual(len(rows),151)
+        self.assertEqual(len(rows),152)
         self.assertTrue(all(r['company']==prefix and r['status']=='interview' for r in rows))
         self.assertEqual(len(download(q='Filtered CSV',status='waiting')[1]),1)
+        name, interns=download(q='Filtered CSV',status='interview',career_type='intern')
+        self.assertIn('applications-filtered.csv',name)
+        self.assertEqual(len(interns),151)
+        self.assertTrue(all(r['career_type']=='intern' for r in interns))
+        self.assertEqual([r['requisition'] for r in download(q='Filtered CSV',career_type='graduate')[1]],['FILTER-GRAD'])
+        self.assertEqual(download(q='Filtered CSV',status='waiting',career_type='intern')[1],[])
+        self.assertEqual([r['requisition'] for r in download(q='Filtered CSV',career_type='other')[1]],['FILTER-WAIT'])
+        with self.assertRaises(HTTPError) as type_error:
+            download(career_type='unsupported')
+        self.assertEqual(type_error.exception.code,400)
         self.assertEqual(download(q='Filtered CSV NoMatch',status='interview')[1],[])
         self.assertGreaterEqual(len(download()[1]),153)
         with self.assertRaises(HTTPError) as error:
