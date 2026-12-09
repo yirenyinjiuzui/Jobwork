@@ -94,3 +94,72 @@ class BulkCalendarTests(unittest.TestCase):
                 server.shutdown()
                 server.server_close()
                 t.join(timeout=3)
+
+    def test_identified_assessments_export_independently_and_keep_uid(self):
+        from tracker import parse_notice
+        with TemporaryDirectory() as folder:
+            store = Store(Path(folder) / 'test.sqlite3')
+            app = store.save_application(dict(company='Fictional Calendar Lab', title='Intern',
+                                              requisition='C-1', status='submitted', submitted_at='2026-12-01T09:00+08:00'))
+            identity = dict(company=app['company'], requisition=app['requisition'])
+            for i, day in enumerate((10, 12)):
+                notice = parse_notice(f'Assessment ID: TEST-{i+1}\nOnline assessment. Deadline: 2026-12-{day} 10:00 HKT.',
+                                      f'2026-12-0{i+2}T09:00+08:00', **identity)
+                self.assertTrue(store.import_notice(notice, id=app['id'])['applied'])
+
+            def events(text):
+                return [event for event in text.decode().replace('\r\n ', '').split('BEGIN:VEVENT')[1:]]
+            def single():
+                row, ns = Store(store.file).calendar_row(app['id'])
+                return events(export_application(row, ns))
+            def uid(event):
+                return next(line for line in event.splitlines() if line.startswith('UID:'))
+
+            before = store.state()['applications']
+            items = single()
+            self.assertEqual(len(items), 2)
+            first = next(event for event in items if 'TEST-1' in event.split('DESCRIPTION:')[0])
+            second = next(event for event in items if 'TEST-2' in event.split('DESCRIPTION:')[0])
+            self.assertIn('DTSTART:20261210T020000Z', first)
+            self.assertIn('DTSTART:20261212T020000Z', second)
+            self.assertNotEqual(uid(first), uid(second))
+            rows, ns = store.calendar_rows()
+            self.assertEqual({uid(event) for event in events(export_applications(rows, ns))}, {uid(first), uid(second)})
+            self.assertEqual(store.state()['applications'], before)
+            receipt = parse_notice('Company: Fictional Calendar Lab\nRole: Intern\nJob ID: C-1\nAssessment ID: TEST-1\nYour online assessment has been successfully completed.',
+                                   '2026-12-04T09:00+08:00', **identity)
+            self.assertTrue(store.import_notice(receipt,id=app['id'],overrides={'assessment_completion_confirmed':True})['applied'])
+            remaining = single()
+            self.assertEqual(len(remaining), 1)
+            self.assertEqual(uid(remaining[0]), uid(second))
+            self.assertNotIn('TEST-1', remaining[0])
+            store.save_application(dict(id=app['id'],deadline='2026-12-15'))
+            manual = single()
+            self.assertEqual(len(manual), 1)
+            self.assertIn('DTSTART;VALUE=DATE:20261215', manual[0])
+            self.assertNotIn('TEST-2', manual[0].split('DESCRIPTION:')[0])
+            self.assertIn('台账截止与已识别测评日期不一致', manual[0])
+            store.save_application(dict(id=app['id'],deadline=''))
+            with self.assertRaises(ValueError):
+                single()
+
+    def test_same_day_identified_tasks_and_undated_completed_tasks(self):
+        row = dict(id=9,company='Synthetic',title='Intern',status='assessment',
+                   deadline='2026-12-11', date_precision={'deadline':'date'},
+                   assessment_tasks=[
+                       {'id':'One','deadline':'2026-12-11','completed':False,'precision':'date'},
+                       {'id':'Two','deadline':'2026-12-11','completed':False,'precision':'estimated'},
+                       {'id':'Done','deadline':'2026-12-10','completed':True,'precision':'date'},
+                       {'id':'Unknown','deadline':'','completed':False,'precision':'unknown'},
+                   ])
+        text = export_application(row,'fixture').decode().replace('\r\n ', '')
+        self.assertEqual(text.count('BEGIN:VEVENT'),2)
+        self.assertEqual(text.count('DTSTART;VALUE=DATE:20261211'),2)
+        self.assertIn('[One]',text)
+        self.assertIn('[Two]：Synthetic · Intern（推算，请核对）',text)
+        self.assertNotIn('[Done]',text)
+        self.assertNotIn('[Unknown]',text)
+        self.assertEqual(len({line for line in text.splitlines() if line.startswith('UID:')}),2)
+        row['status']='closed'
+        with self.assertRaises(ValueError):
+            export_application(row,'fixture')
