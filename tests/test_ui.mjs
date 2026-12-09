@@ -621,6 +621,31 @@ async function main(){
   assert.equal((await loopCurrent()).status,'interview');assert.equal((await loopCurrent()).interview_at,'2026-11-10T14:00+08:00');
   const loopHistory=await run(`request('/api/history?id=${loopApp.id}')`);
   assert(JSON.stringify(loopHistory).includes('LOOP-TEST-1'));assert(JSON.stringify(loopHistory).includes('2026-11-03T18:00'));
+  // Historical notices imported out of sequence can be reviewed by actual
+  // sender date without changing the evidence/import order stored in SQLite.
+  await run('refresh()');run(`currentEdit=${loopApp.id};setTab('tracking');render()`);
+  const historyBox=nodes(root).find(e=>e.tagName==='details'&&e.children[0]?.textContent==='查看时间线');
+  assert(historyBox);
+  historyBox.open=true;await historyBox.handlers.toggle();
+  const historyOrder=byid('history-order');
+  const displayedHistory=()=>nodes(historyBox).filter(n=>n.id?.startsWith('history-event-')).map(n=>Number(n.id.slice('history-event-'.length)));
+  assert.deepEqual(displayedHistory(),loopHistory.map(e=>e.id));
+  historyOrder.value='sent';historyOrder.handlers.change({target:historyOrder});
+  const dateKey=e=>e.received_at?Date.parse(e.received_at):-Infinity;
+  const bySent=[...loopHistory].sort((a,b)=>dateKey(b)-dateKey(a));
+  assert.deepEqual(displayedHistory(),bySent.map(e=>e.id));
+  assert.notDeepEqual(displayedHistory(),loopHistory.map(e=>e.id),'fixture must include a late-imported earlier notice');
+  historyOrder.value='imported';historyOrder.handlers.change({target:historyOrder});
+  assert.deepEqual(displayedHistory(),loopHistory.map(e=>e.id));
+  assert.deepEqual(await run(`request('/api/history?id=${loopApp.id}')`),loopHistory);
+  const chronologicalKeys=JSON.parse(run(`JSON.stringify(sortHistoryBySent([
+    {id:1,received_at:''},{id:2,received_at:'2026-12-09'},
+    {id:3,received_at:'2026-12-09T12:00:01Z'},{id:4,received_at:'2026-12-09T20:00:02+08:00'},
+    {id:5,received_at:'2026-12-08T18:00:00Z'},{id:6,received_at:'invalid'},
+    {id:7,received_at:'2026-02-30'},{id:8,received_at:'2026-12-08'}
+  ]).map(e=>e.id))`));
+  assert.deepEqual(chronologicalKeys,[4,3,5,2,8,1,6,7]);
+  console.log('HISTORY ORDER PASS: import and notice chronology can be reviewed without changing stored history.');
   console.log('CORE LOOP PASS: new offline job -> confirmed application -> practice preview/explicit fill/no submit -> same application invitation/two confirmed 48h extensions/interview; original evidence, dedup, old order and unknown/different assessment protected. DOM simulated; HTTP/SQLite real.');
   const ackApp=(await run("request('/api/application',{company:'Fictional UI Receipt',title:'Test Developer',requisition:'ACK-UI',status:'assessment',deadline:'2026-12-01T10:00+08:00',next_action:'Keep original assessment'})")).application;
   await run('refresh()');run(`currentEdit=${ackApp.id};setTab('tracking');render()`);
