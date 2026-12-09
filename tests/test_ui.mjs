@@ -787,6 +787,32 @@ async function main(){
   assert.equal(run("recordSearch('V3')({company:'Sort Fixture',title:'Morning',resume_label:'English Resume V3'})"),false);
   await click('列表');assert.deepEqual(new Set(sortedTitles()),new Set(['Morning','Evening']));
   run("statusFilter='';search='';applicationView='list';render()");
+  const scheduledFixtures=[];
+  for(const [title,fields] of [
+    ['Closed old',{status:'closed',deadline:'2026-11-01'}],
+    ['Waiting stale',{status:'waiting',deadline:'2026-11-02'}],
+    ['No event',{status:'submitted'}],
+    ['Interview reply',{status:'interview',deadline:'2026-11-01',interview_at:'2026-12-11T10:00+08:00',interview_reply_by:'2026-12-09T12:00+08:00'}],
+    ['Assessment date',{status:'assessment',deadline:'2026-12-09'}],
+    ['Interview slot',{status:'interview',interview_at:'2026-12-09T09:00+08:00'}],
+    ['Followup',{status:'waiting',follow_up_on:'2026-12-08'}],
+    ['Offer',{status:'offer',deadline:'2026-12-12'}]
+  ]){
+    const result=await run(`request('/api/application',${JSON.stringify({company:'Schedule Sort Fixture',title,...fields})})`);
+    scheduledFixtures.push(result.application);
+  }
+  await run('refresh()');run("statusFilter='';applicationTypeFilter='';search='Schedule Sort Fixture';applicationView='list';render()");
+  const scheduleSort=byid('app-filter-sort');
+  assert(nodes(scheduleSort).some(n=>n.value==='schedule-asc'));
+  scheduleSort.value='schedule-asc';scheduleSort.handlers.change({target:scheduleSort});
+  const scheduleRows=()=>nodes(byid('application-results')).filter(n=>n.id?.startsWith('application-row-')).map(n=>scheduledFixtures.find(a=>n.id==='application-row-'+a.id).title);
+  assert.deepEqual(scheduleRows(),['Followup','Interview slot','Interview reply','Assessment date','Offer','No event','Waiting stale','Closed old']);
+  const scheduledSource=await run("request('/api/state')");
+  await click('看板');
+  assert.deepEqual(scheduleRows().filter(t=>t.startsWith('Interview')),['Interview slot','Interview reply']);
+  await click('列表');
+  assert.deepEqual((await run("request('/api/state')")).applications,scheduledSource.applications);
+  run("statusFilter='';search='';applicationSort='updated';applicationView='list';render()");
   // Large synthetic ledger: the API returns all records, and older rows must remain reachable.
   for(let i=0;i<151;i++)await run(`request('/api/application',{company:'Pagination Fixture',title:'Synthetic pagination ${String(i).padStart(3,'0')}',requisition:'PAGE-${i}',status:'submitted'})`);
   await run('refresh()');run("setTab('tracking');render()");
