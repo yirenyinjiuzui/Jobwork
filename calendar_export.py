@@ -3,7 +3,8 @@ from datetime import date, datetime, timezone
 from hashlib import sha256
 import re
 
-from workbench import HK
+from workbench import HK, at
+from assessment_tasks import key as assessment_key
 
 _DEADLINE = {
     'saved': '申请截止', 'assessment': '笔试／网测截止',
@@ -56,21 +57,36 @@ def _application_events(application, namespace, dtstamp):
     kind=application.get('status')
     scheduled=[]
     if kind in _DEADLINE:
-        scheduled.append(('deadline',_DEADLINE[kind]))
+        scheduled.append(('deadline',_DEADLINE[kind],application.get('deadline'),None))
+    # The aggregate is editable independently of the notice ledger. Only
+    # replace it when its value and precision agree with the earliest
+    # pending identified task; otherwise preserve the user's current date.
+    assessment_conflict=False
+    if kind=='assessment' and application.get('assessment_tasks'):
+        dated=[task for task in application['assessment_tasks']
+               if not task['completed'] and at(task.get('deadline'))]
+        if dated:
+            earliest=min(dated,key=lambda task:(at(task['deadline']),len(task['deadline'])==10))
+            if (application.get('deadline')==earliest['deadline'] and
+                (application.get('date_precision') or {}).get('deadline','unknown')==earliest.get('precision','unknown')):
+                scheduled=[('deadline',_DEADLINE[kind]+' ['+task['id']+']',task['deadline'],task)
+                           for task in sorted(dated,key=lambda task:(at(task['deadline']),assessment_key(task['id'])))]
+            else:
+                assessment_conflict=True
     if kind in ('submitted','waiting'):
-        scheduled.append(('follow_up_on','个人跟进'))
+        scheduled.append(('follow_up_on','个人跟进',application.get('follow_up_on'),None))
     if kind=='interview':
-        scheduled.append(('interview_reply_by','面试回复截止'))
-        scheduled.append(('interview_at','面试'))
+        scheduled.append(('interview_reply_by','面试回复截止',application.get('interview_reply_by'),None))
+        scheduled.append(('interview_at','面试',application.get('interview_at'),None))
     lines=[]
     company=application.get('company','')
     title=application.get('title','')
     precision=application.get('date_precision') or {}
-    for field, event_name in scheduled:
-        start, whole_day=_start(application.get(field))
+    for field, event_name, value, task in scheduled:
+        start, whole_day=_start(value)
         if not start:
             continue
-        estimate=precision.get(field)=='estimated'
+        estimate=(task.get('precision') if task else precision.get(field))=='estimated'
         summary=f'{event_name}：{company} · {title}'
         if estimate:
             summary+='（推算，请核对）'
@@ -81,6 +97,10 @@ def _application_events(application, namespace, dtstamp):
         details=[]
         if application.get('requisition'):
             details.append('岗位编号：'+str(application['requisition']))
+        if task:
+            details.append('测评编号：'+task['id'])
+        elif assessment_conflict:
+            details.append('台账截止与已识别测评日期不一致；仅导出台账日期，请在工作台核对各项测评。')
         if application.get('next_action'):
             details.append('下一步：'+str(application['next_action']))
         if estimate:
@@ -90,7 +110,8 @@ def _application_events(application, namespace, dtstamp):
         elif whole_day:
             details.append('原记录未注明时刻；仅占位，请核对原通知。')
         details.append('手动导出，不会自动接收改期。')
-        identity=sha256(f'{namespace}|{application.get("id")}|{field}'.encode()).hexdigest()[:32]
+        event_key=('assessment:'+assessment_key(task['id'])) if task else field
+        identity=sha256(f'{namespace}|{application.get("id")}|{event_key}'.encode()).hexdigest()[:32]
         lines+=['BEGIN:VEVENT',f'UID:{identity}@job-workbench.local',f'DTSTAMP:{dtstamp}',start,
                 'CLASS:PRIVATE',f'SUMMARY:{_escape(summary)}',f'DESCRIPTION:{_escape(chr(10).join(details))}']
         if field=='interview_at' and application.get('location'):
