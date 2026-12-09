@@ -373,7 +373,7 @@ class API(unittest.TestCase):
         prefix='Fictional Filtered CSV Lab'
         for index in range(151):
             self.post('/api/application',dict(company=prefix,title='Data Intern',location='Hong Kong',
-                requisition=f'FILTER-{index:03}',status='interview',career_type='intern'))
+                requisition=f'FILTER-{index:03}',status='interview',career_type='intern',resume_label='English Resume V3'))
         self.post('/api/application',dict(company=prefix,title='Data Intern',location='Hong Kong',requisition='FILTER-WAIT',status='waiting'))
         self.post('/api/application',dict(company='Fictional Other',title='Data Intern',location='Hong Kong',requisition='FILTER-OTHER',status='interview'))
         self.post('/api/application',dict(company=prefix,title='Graduate role',location='Hong Kong',requisition='FILTER-GRAD',status='interview',career_type='graduate'))
@@ -388,6 +388,9 @@ class API(unittest.TestCase):
         name, interns=download(q='Filtered CSV',status='interview',career_type='intern')
         self.assertIn('applications-filtered.csv',name)
         self.assertEqual(len(interns),151)
+        self.assertEqual(len(download(q='Filtered CSV Ｖ３ Hong',status='interview',career_type='intern')[1]),151)
+        self.assertEqual(download(q='Filtered CSV V3',status='waiting')[1],[])
+        self.assertEqual(download(q='Filtered CSV V3',career_type='graduate')[1],[])
         self.assertTrue(all(r['career_type']=='intern' for r in interns))
         self.assertEqual([r['requisition'] for r in download(q='Filtered CSV',career_type='graduate')[1]],['FILTER-GRAD'])
         self.assertEqual(download(q='Filtered CSV',status='waiting',career_type='intern')[1],[])
