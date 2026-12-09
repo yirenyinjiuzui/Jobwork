@@ -10,7 +10,7 @@ const providerLabels = {greenhouse:'Greenhouse', greenhouse_eu:'Greenhouse 欧�
 const emptyState = () => ({applications:[],companies:[],sources:[],jobs:[],notifications:[],today:[],profile:{}});
 let pendingActions=0, pollActive=false, desktopAlerts=false;
 let captureDraft=null, applicationView='list', applicationSort='updated';
-let companySearch='', sourceSearch='', sourceHealthFilter='';
+let companySearch='', sourceSearch='';
 const applicationPageSize=150;
 let applicationLimit=applicationPageSize;
 const jobPageSize=120;
@@ -307,6 +307,7 @@ function mainlandCandidate(loc){
   const s=plain(loc);
   return !!s&&!inferHK(s)&&/中国大陆|中国内地|中国(?!香港|澳門|澳门|台湾|臺灣)|\bChina\b|mainland|北京|深圳|上海|广州|廣州|杭州|成都|武汉|武漢|珠海|南京|苏州|蘇州|西安|天津|重庆|重慶|长沙|長沙|厦门|廈門|合肥|青岛|青島|宁波|寧波|济南|濟南|北上广深|Beijing|Shenzhen|Shanghai|Guangzhou|Hangzhou|Chengdu|Wuhan|Zhuhai|Nanjing|Suzhou|Tianjin|Chongqing/i.test(s)&&!/澳門|澳门|台湾|臺灣|Macao|Macau|Taiwan/i.test(s);
 }
+let sourceHealthFilter='';
 function discovery(){
   const company=state.companies.find(c=>equalId(c.id,companyEdit))||{};
   const source=state.sources.find(s=>equalId(s.id,sourceEdit))||{};
