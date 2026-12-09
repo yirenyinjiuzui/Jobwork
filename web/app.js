@@ -15,6 +15,7 @@ const applicationPageSize=150;
 let applicationLimit=applicationPageSize;
 const jobPageSize=120;
 let jobLimit=jobPageSize, jobReviewLimit=jobPageSize;
+let jobSort='';
 // Keep only the catalogue filter choice in this tab's session storage.
 // The local database and personal data are not written by this preference.
 const jobLinkFilterKey='jobwork.catalogue.link-filter';
@@ -361,11 +362,13 @@ function discovery(){
   qs('input',searchField).addEventListener('input',e=>{jobSearch=e.target.value;resetJobLimits();renderJobs(jobHolder);});
   const linkField=field('job-filter','linked','台账关联',{kind:'select',value:jobLinkFilter,options:[['','全部岗位'],['unlinked','未存台账'],['linked','已存台账']]});
   qs('select',linkField).addEventListener('change',e=>{jobLinkFilter=e.target.value;rememberJobLinkFilter(jobLinkFilter);resetJobLimits();renderJobs(jobHolder);});
+  const sortField=field('job-filter','sort','岗位排序',{kind:'select',value:jobSort,options:[['','默认顺序'],['deadline-asc','截止日期：早到晚']]});
+  qs('select',sortField).addEventListener('change',e=>{jobSort=e.target.value;resetJobLimits();renderJobs(jobHolder);});
   const only=node('input');only.type='checkbox';only.checked=openOnly;only.addEventListener('change',()=>{openOnly=only.checked;resetJobLimits();renderJobs(jobHolder);});
   const jobHolder=node('div');jobHolder.id='job-results';renderJobs(jobHolder);
   return [head('工作台 / 02','公司与岗位','收藏招聘入口，监测公开职位，把值得投的岗位放进台账。',[btn('检查全部招聘源',()=>mutate('/api/source/check',{},r=>checkMessage(r)),'primary')]),
     node('div','grid equal stack',card('目标公司',paragraph('添加公司官网和校招入口。','meta'),companyForm,companyFilter,companyHolder),card('招聘来源',paragraph('仅检查公开招聘接口，不登录、不绕过站点限制。','meta'),sourceForm,sourceFilter,sourceHolder)),
-    card('可投岗位',paragraph('公开招聘接口不一定提供毕业或到岗条件；职位详情和资格以原始入口为准。','meta'),node('div','inline',routeField,searchField,linkField,node('label','check',only,'只看开放岗位')),jobHolder,manualDetails)];
+    card('可投岗位',paragraph('公开招聘接口不一定提供毕业或到岗条件；职位详情和资格以原始入口为准。','meta'),node('div','inline',routeField,searchField,linkField,sortField,node('label','check',only,'只看开放岗位')),jobHolder,manualDetails)];
 }
 function checkMessage(r){
   const results=r?.results||[];
@@ -401,6 +404,22 @@ function recordSearch(query){
   };
 }
 function resetJobLimits(){jobLimit=jobPageSize;jobReviewLimit=jobPageSize;}
+function sortJobs(rows){
+  if(jobSort!=='deadline-asc')return rows;
+  const keys=rows.map(job=>{
+    const value=fieldDate(job.deadline);
+    const valid=/^\d{4}-\d{2}-\d{2}(?: \d{2}:\d{2})?$/.test(value);
+    return {job,day:valid?value.slice(0,10):'',time:valid?value.slice(11):''};
+  });
+  return keys.sort((a,b)=>{
+    if(!a.day||!b.day)return Number(!a.day)-Number(!b.day);
+    const day=a.day.localeCompare(b.day);
+    if(day)return day;
+    // An unconfirmed time belongs after timed deadlines on that day.
+    if(!a.time||!b.time)return Number(!a.time)-Number(!b.time);
+    return a.time.localeCompare(b.time);
+  }).map(x=>x.job);
+}
 function renderJobs(target,reveal=null){
   const appsById=new Map(state.applications.map(a=>[String(a.id),a]));
   const appFor=j=>j.application_id==null?null:appsById.get(String(j.application_id));
@@ -409,7 +428,7 @@ function renderJobs(target,reveal=null){
     .filter(j=>!jobLinkFilter||(jobLinkFilter==='linked'?Boolean(appFor(j)):!appFor(j)));
   const rows=pool.filter(j=>jobRoute==='hk'?j.career_type==='intern'&&j.location_review?.hk_onsite===true:jobRoute==='cn'?j.career_type==='graduate'&&(['mainland','both'].includes(j.region)||!j.region&&mainlandCandidate(j.location)):!jobRoute||j.career_type===jobRoute);
   const review=jobRoute==='hk'?pool.filter(j=>j.career_type==='intern'&&j.location_review?.requires_review):[];
-  const visible=rows.slice(0,jobLimit), visibleReview=review.slice(0,jobReviewLimit);
+  const visible=sortJobs(rows).slice(0,jobLimit), visibleReview=sortJobs(review).slice(0,jobReviewLimit);
   target.replaceChildren(shortMeta((jobRoute==='hk'?'正文支持香港实地实习 ':'匹配 ')+rows.length+' 个岗位'+(visible.length<rows.length?' · 已显示 '+visible.length+' 个':'')));
   const renderRow=j=>{
     const app=appFor(j);
@@ -625,14 +644,28 @@ function applicationBoard(applications,target,matchingApplications){
   board.tabIndex=0;board.setAttribute('role','region');board.setAttribute('aria-label','按状态组织的投递看板');
   return board;
 }
+function legacyMidnight(event){
+  // Previous versions did not record the precision of sent dates. A stored
+  // midnight may mean either date-only or an actual midnight; never guess.
+  return event.sent_precision==='legacy'&&/^\d{4}-\d{2}-\d{2}T00:00(?::00(?:\.0+)?)?\+08:00$/.test(event.received_at||'');
+}
+function historySentLabel(event){
+  if(!event.received_at)return '通知发送时间未知';
+  if(event.sent_precision==='date'||/^\d{4}-\d{2}-\d{2}$/.test(event.received_at))
+    return '通知 '+fieldDate(event.received_at).slice(0,10)+'（未注明时刻）';
+  if(legacyMidnight(event))
+    return '通知 '+fieldDate(event.received_at).slice(0,10)+'（旧记录，时刻精度未知）';
+  return '通知 '+niceDate(event.received_at);
+}
 function sortHistoryBySent(events){
   const keys=events.map(event=>{
     const raw=String(event.received_at||'');
     const day=fieldDate(raw).slice(0,10);
-    const dateOnly=/^\d{4}-\d{2}-\d{2}$/.test(raw);
+    const rawDate=/^\d{4}-\d{2}-\d{2}$/.test(raw);
+    const dateOnly=rawDate||event.sent_precision==='date'||legacyMidnight(event);
     const time=Date.parse(raw);
     const valid=Number.isFinite(time)&&/^\d{4}-\d{2}-\d{2}$/.test(day)&&
-      (dateOnly?new Date(time).toISOString().slice(0,10)===raw:/(?:Z|[+-]\d{2}:\d{2})$/i.test(raw));
+      (rawDate?new Date(time).toISOString().slice(0,10)===raw:/(?:Z|[+-]\d{2}:\d{2})$/i.test(raw));
     return {event,day:valid?day:'',time:valid&&!dateOnly?time:null};
   });
   return keys.sort((a,b)=>{
@@ -658,7 +691,7 @@ function historyDetails(application){
         const sorted=select.value==='sent'?sortHistoryBySent(events):events;
         content.replaceChildren(list(sorted.map(e=>{
           const item=row([node('strong','',statusName(e.status)),' ',badge(e.applied===0||e.applied===false?'仅保留历史':'已记录'),
-            shortMeta(e.received_at?'通知 '+niceDate(e.received_at):'通知发送时间未知',e.created_at?'导入 '+niceDate(e.created_at):null),
+            shortMeta(historySentLabel(e),e.created_at?'导入 '+niceDate(e.created_at):null),
             e.notes?paragraph(Array.isArray(e.notes)?e.notes.join('；'):e.notes,'meta'):null],link('来源',e.source_url,'btn small'));
           item.id='history-event-'+e.id;return item;
         })));

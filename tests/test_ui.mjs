@@ -645,6 +645,31 @@ async function main(){
     {id:7,received_at:'2026-02-30'},{id:8,received_at:'2026-12-08'}
   ]).map(e=>e.id))`));
   assert.deepEqual(chronologicalKeys,[4,3,5,2,8,1,6,7]);
+  const oldMidnight={received_at:'2026-12-09T00:00:00+08:00',sent_precision:'legacy'};
+  const exactMidnight={received_at:oldMidnight.received_at,sent_precision:'exact'};
+  assert.equal(run(`historySentLabel(${JSON.stringify(oldMidnight)})`),'通知 2026-12-09（旧记录，时刻精度未知）');
+  assert(run(`historySentLabel(${JSON.stringify(exactMidnight)})`).includes('00:00'));
+  const precisionApp=(await run("request('/api/application',{company:'Fictional History Precision',title:'Intern',requisition:'HP-1',status:'submitted'})")).application;
+  for(const [ref,when,precision] of [['ALPHA','2026-12-09 00:00','exact'],['BETA','2026-12-09','date']]){
+    await run('refresh()');run(`currentEdit=${precisionApp.id};setTab('tracking');render()`);
+    byid('notice-text').value='Your application for Intern was submitted. Thank you for applying. Reference: '+ref;
+    byid('notice-company').value=precisionApp.company;byid('notice-title').value=precisionApp.title;
+    byid('notice-requisition').value=precisionApp.requisition;byid('notice-received_at').value=when;
+    await submit('notice-text');await submit('review-status');
+  }
+  await run('refresh()');run(`currentEdit=${precisionApp.id};setTab('tracking');render()`);
+  const precisionBox=nodes(root).find(e=>e.tagName==='details'&&e.children[0]?.textContent==='查看时间线');
+  precisionBox.open=true;await precisionBox.handlers.toggle();
+  const savedPrecision=await run(`request('/api/history?id=${precisionApp.id}')`);
+  assert.deepEqual(savedPrecision.map(e=>e.sent_precision),['date','exact']);
+  assert.equal(savedPrecision[0].received_at,savedPrecision[1].received_at);
+  const precisionOrder=byid('history-order');precisionOrder.value='sent';precisionOrder.handlers.change({target:precisionOrder});
+  const precisionRows=nodes(precisionBox).filter(n=>n.id?.startsWith('history-event-'));
+  assert.equal(precisionRows.length,2);
+  assert(precisionRows[0].textContent.includes('ALPHA')&&precisionRows[0].textContent.includes('00:00'));
+  assert(precisionRows[1].textContent.includes('BETA')&&precisionRows[1].textContent.includes('通知 2026-12-09（未注明时刻）'));
+  assert(!precisionRows[1].textContent.includes('通知 2026/12/09 00:00'));
+  assert.deepEqual(await run(`request('/api/history?id=${precisionApp.id}')`),savedPrecision);
   console.log('HISTORY ORDER PASS: import and notice chronology can be reviewed without changing stored history.');
   console.log('CORE LOOP PASS: new offline job -> confirmed application -> practice preview/explicit fill/no submit -> same application invitation/two confirmed 48h extensions/interview; original evidence, dedup, old order and unknown/different assessment protected. DOM simulated; HTTP/SQLite real.');
   const ackApp=(await run("request('/api/application',{company:'Fictional UI Receipt',title:'Test Developer',requisition:'ACK-UI',status:'assessment',deadline:'2026-12-01T10:00+08:00',next_action:'Keep original assessment'})")).application;
@@ -831,6 +856,26 @@ async function main(){
     assert.equal(focusable?.tagName,'summary');
     assert.equal(focusable?.textContent,'地点证据与来源','the next natural Tab target belongs to the first new result');
   };
+  const sortRows=[];
+  for(const [name,deadline,confirmed] of [
+    ['Late','2026-12-15',true],['Unknown','',true],['Early exact','2026-12-10T03:00Z',true],
+    ['Early day','2026-12-10',true],['Early later','2026-12-10T12:00+08:00',true],
+    ['Review late','2026-12-15',false],['Review early','2026-12-10',false]
+  ]){
+    const job=(await run(`request('/api/job',${JSON.stringify({company:'Fictional Deadline Sort',title:name,deadline,career_type:'intern',location:'Hong Kong',description:confirmed?'The internship is based in Hong Kong.':'',url:'https://example.invalid/sort/'+encodeURIComponent(name)})})`)).job;
+    sortRows.push(job);
+  }
+  await run('refresh()');
+  searchJobs('Fictional Deadline Sort');
+  const jobSort=byid('job-filter-sort');
+  const chooseJobSort=value=>{jobSort.value=value;jobSort.handlers.change({target:jobSort});};
+  const orderedTitles=target=>visibleJobs(target).map(row=>nodes(row).find(n=>n.tagName==='strong').textContent);
+  chooseJobSort('deadline-asc');
+  assert.deepEqual(orderedTitles(jobResults().children.find(n=>n.tagName==='ul')),['Early exact','Early later','Early day','Late','Unknown']);
+  assert.deepEqual(orderedTitles(reviewResults()),['Review early','Review late']);
+  chooseJobSort('');
+  assert.deepEqual(orderedTitles(jobResults().children.find(n=>n.tagName==='ul')),['Early later','Early day','Early exact','Unknown','Late']);
+  searchJobs('Discovery Pagination');
   assert(confirmedResults().includes('121 个岗位'));
   assert(reviewResults().textContent.includes('121 个'));
   assert(!confirmedResults().includes('Discovery Pagination Confirmed 000'));
@@ -843,6 +888,11 @@ async function main(){
   assert(reviewResults().textContent.includes('Discovery Pagination Review 000'));
   assertNewlyRevealedFocus(reviewResults(),120,'Discovery Pagination Review 000');
   assert(!nodes(jobResults()).some(n=>n.tagName==='button'&&n.textContent.startsWith('显示更多')));
+  chooseJobSort('deadline-asc');
+  assert.equal(visibleJobs(jobResults().children.find(n=>n.tagName==='ul')).length,120);
+  assert.equal(visibleJobs(reviewResults()).length,120);
+  chooseJobSort('');
+  await click('显示更多岗位');await click('显示更多待复核岗位');
   await run('refresh()');
   assert(confirmedResults().includes('Discovery Pagination Confirmed 000'),'refresh retains expanded results');
   assert(reviewResults().textContent.includes('Discovery Pagination Review 000'));

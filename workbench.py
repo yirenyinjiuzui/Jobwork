@@ -90,7 +90,8 @@ def at(v):
     try:
         v = str(v)
         if len(v)==10:
-            return datetime.fromisoformat(v).replace(tzinfo=HK,hour=23,minute=59)
+            # A date-only deadline covers the entire Hong Kong calendar day.
+            return datetime.fromisoformat(v).replace(tzinfo=HK,hour=23,minute=59,second=59,microsecond=999999)
         d = datetime.fromisoformat(v.replace('Z','+00:00'))
         return d if d.tzinfo else d.replace(tzinfo=HK)
     except ValueError:
@@ -105,7 +106,7 @@ CREATE TABLE IF NOT EXISTS applications (
 CREATE TABLE IF NOT EXISTS history (
  id INTEGER PRIMARY KEY, application_id INTEGER NOT NULL REFERENCES applications(id),
  fingerprint TEXT NOT NULL, created_at TEXT NOT NULL, received_at TEXT NOT NULL, status TEXT NOT NULL,
- source_url TEXT NOT NULL, notes TEXT NOT NULL, applied INTEGER NOT NULL, UNIQUE(application_id,fingerprint));
+ source_url TEXT NOT NULL, notes TEXT NOT NULL, applied INTEGER NOT NULL, sent_precision TEXT NOT NULL DEFAULT 'legacy', UNIQUE(application_id,fingerprint));
 CREATE TABLE IF NOT EXISTS companies (
  id INTEGER PRIMARY KEY, name TEXT NOT NULL, name_key TEXT UNIQUE NOT NULL, website TEXT NOT NULL, career_url TEXT NOT NULL, notes TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS sources (
@@ -142,6 +143,8 @@ class Store:
             if not any(row[1]=='interview_reply_by' for row in db.execute('PRAGMA table_info(applications)')):
                 db.execute("ALTER TABLE applications ADD COLUMN interview_reply_by TEXT NOT NULL DEFAULT ''")
                 self._recover_interview_replies(db)
+            if not any(row[1]=='sent_precision' for row in db.execute('PRAGMA table_info(history)')):
+                db.execute("ALTER TABLE history ADD COLUMN sent_precision TEXT NOT NULL DEFAULT 'legacy'")
             db.execute("INSERT OR IGNORE INTO settings(key,value) VALUES ('calendar_id',?)",(secrets.token_hex(16),))
             self._migrate_job_links(db)
             # Backfill durable instance tokens on existing databases without
@@ -560,13 +563,22 @@ class Store:
             else:
                 db.execute('UPDATE notifications SET read=1 WHERE id=?',(int(id),))
 
+    @staticmethod
+    def _calendar_application(db, app):
+        import assessment_tasks
+        if app['status']=='assessment':
+            tasks=list(assessment_tasks.load(db,app).values())
+            if tasks:
+                app['assessment_tasks']=tasks
+        return app
+
     def calendar_rows(self):
         with self.connect() as db:
-            return self.rows(db,'SELECT * FROM applications ORDER BY id'), db.execute("SELECT value FROM settings WHERE key='calendar_id'").fetchone()[0]
+            return [self._calendar_application(db,app) for app in self.rows(db,'SELECT * FROM applications ORDER BY id')], db.execute("SELECT value FROM settings WHERE key='calendar_id'").fetchone()[0]
 
     def calendar_row(self,id):
         with self.connect() as db:
-            return self.record(db,'applications',id), db.execute("SELECT value FROM settings WHERE key='calendar_id'").fetchone()[0]
+            return self._calendar_application(db,self.record(db,'applications',id)), db.execute("SELECT value FROM settings WHERE key='calendar_id'").fetchone()[0]
 
     def history(self,id):
         with self.connect() as db:
@@ -707,8 +719,11 @@ class Store:
             times='；'.join(f'{name} {base[k]}' for k,name in (('deadline','截止'),('interview_at','面试'),('interview_reply_by','面试回复期限')) if base.get(k))
             evidence=['证据 '+e['source']+' / '+e['field']+'：'+e['quote'] for e in notice.get('evidence',[])][:12]
             msg=('；'.join(x for x in (label,times,*warnings,*evidence) if x))[:6000]
-            db.execute('INSERT INTO history(application_id,fingerprint,created_at,received_at,status,source_url,notes,applied) VALUES (?,?,?,?,?,?,?,?)',
-                (row['id'],notice['fingerprint'],now(),short(base.get('received_at')),short(history_status),safe_url(base.get('source_url')),msg,int(applied)))
+            sent_precision=base.get('sent_precision')
+            if not base.get('received_at') or sent_precision not in ('date','exact'):
+                sent_precision='unknown'
+            db.execute('INSERT INTO history(application_id,fingerprint,created_at,received_at,status,source_url,notes,applied,sent_precision) VALUES (?,?,?,?,?,?,?,?,?)',
+                (row['id'],notice['fingerprint'],now(),short(base.get('received_at')),short(history_status),safe_url(base.get('source_url')),msg,int(applied),sent_precision))
             return {'application':row,'duplicate':False,'applied':applied,'warnings':warnings}
 
     def state(self):
