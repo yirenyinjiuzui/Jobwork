@@ -193,6 +193,20 @@ async function main(){
   assert(searchApps('JR-2234 测试公司').includes('匹配 1 条记录'));
   const filteredCSV=nodes(root).find(n=>n.tagName==='a'&&n.textContent==='导出筛选结果 CSV（1 条）');
   assert(filteredCSV,'filtered export available when search and status match');
+  const scopedCalendar=()=>nodes(byid('application-results')).find(n=>n.tagName==='a'&&n.textContent==='导出筛选日程 (.ics，1 条投递)');
+  assert(scopedCalendar(),'separate filtered calendar link');
+  assert(scopedCalendar().href.includes('/api/calendar/filtered?'));
+  const scopedIcs=await fetch(scopedCalendar().href);
+  assert(scopedIcs.ok);
+  assert(scopedIcs.headers.get('content-disposition').includes('job-dates-filtered.ics'));
+  const scopedText=await scopedIcs.text();
+  assert.equal((scopedText.match(/BEGIN:VEVENT/g)||[]).length,1);
+  assert(scopedText.includes('JR-2234'));
+  assert(nodes(root).some(n=>n.tagName==='a'&&n.href?.endsWith('/api/calendar/all')));
+  assert(searchApps('no matching fixture').includes('匹配 0 条记录'));
+  assert(!scopedCalendar());
+  assert(searchApps('JR-2234 测试公司').includes('匹配 1 条记录'));
+
   const filteredResponse=await fetch(filteredCSV.href);
   assert(filteredResponse.ok);
   const filteredText=await filteredResponse.text();

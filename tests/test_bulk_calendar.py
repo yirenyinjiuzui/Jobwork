@@ -95,6 +95,47 @@ class BulkCalendarTests(unittest.TestCase):
                 server.server_close()
                 t.join(timeout=3)
 
+    def test_filtered_calendar_matches_tracking_search_and_all_scope(self):
+        from urllib.parse import urlencode
+        with TemporaryDirectory() as folder:
+            store = Store(Path(folder) / 'test.sqlite3')
+            for i in range(151):
+                store.save_application(dict(company='Fictional Scope', title='Intern', requisition=f'SCOPE-{i}',
+                    career_type='intern', status='assessment', deadline='2026-12-10', resume_label='Resume V3'))
+            for title, status, career, version in [
+                ('Different version','assessment','intern','V2'),
+                ('Graduate','assessment','graduate','V3'),
+                ('Closed','closed','intern','V3'),
+                ('No event','waiting','intern','V3'),
+            ]:
+                store.save_application(dict(company='Fictional Scope', title=title, status=status,
+                    career_type=career, resume_label=version, deadline='2026-12-10'))
+            server = WorkbenchServer(('127.0.0.1',0), store)
+            t = Thread(target=server.serve_forever, daemon=True); t.start()
+            url=f'http://127.0.0.1:{server.server_port}/api/calendar/'
+            try:
+                params=urlencode(dict(q='Fictional Ｖ３',status='assessment',career_type='intern'))
+                with urlopen(url+'filtered?'+params,timeout=4) as response:
+                    self.assertIn('job-dates-filtered.ics',response.headers['Content-Disposition'])
+                    filtered=response.read().decode().replace('\r\n ', '')
+                self.assertEqual(filtered.count('BEGIN:VEVENT'),151)
+                self.assertNotIn('Graduate',filtered)
+                self.assertNotIn('Different version',filtered)
+                with urlopen(url+'all?'+params,timeout=4) as response:
+                    all_events=response.read().decode().replace('\r\n ', '')
+                self.assertEqual(all_events.count('BEGIN:VEVENT'),153)
+                self.assertIn('Graduate',all_events)
+                self.assertIn('Different version',all_events)
+                uids=lambda body: {line for line in body.splitlines() if line.startswith('UID:')}
+                self.assertEqual(len(uids(filtered)),151)
+                self.assertTrue(uids(filtered)<uids(all_events))
+                for query in ('q=no-match','status=closed','career_type=unsupported',''):
+                    with self.assertRaises(HTTPError) as error:
+                        urlopen(url+'filtered?'+query,timeout=4)
+                    self.assertEqual(error.exception.code,400)
+            finally:
+                server.shutdown();server.server_close();t.join(timeout=3)
+
     def test_identified_assessments_export_independently_and_keep_uid(self):
         from tracker import parse_notice
         with TemporaryDirectory() as folder:
