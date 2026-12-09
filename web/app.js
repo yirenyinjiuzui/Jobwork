@@ -644,6 +644,37 @@ function applicationBoard(applications,target,matchingApplications){
   board.tabIndex=0;board.setAttribute('role','region');board.setAttribute('aria-label','按状态组织的投递看板');
   return board;
 }
+function legacyMidnight(event){
+  // Previous versions did not record the precision of sent dates. A stored
+  // midnight may mean either date-only or an actual midnight; never guess.
+  return event.sent_precision==='legacy'&&/^\d{4}-\d{2}-\d{2}T00:00(?::00(?:\.0+)?)?\+08:00$/.test(event.received_at||'');
+}
+function historySentLabel(event){
+  if(!event.received_at)return '通知发送时间未知';
+  if(event.sent_precision==='date'||/^\d{4}-\d{2}-\d{2}$/.test(event.received_at))
+    return '通知 '+fieldDate(event.received_at).slice(0,10)+'（未注明时刻）';
+  if(legacyMidnight(event))
+    return '通知 '+fieldDate(event.received_at).slice(0,10)+'（旧记录，时刻精度未知）';
+  return '通知 '+niceDate(event.received_at);
+}
+function sortHistoryBySent(events){
+  const keys=events.map(event=>{
+    const raw=String(event.received_at||'');
+    const day=fieldDate(raw).slice(0,10);
+    const rawDate=/^\d{4}-\d{2}-\d{2}$/.test(raw);
+    const dateOnly=rawDate||event.sent_precision==='date'||legacyMidnight(event);
+    const time=Date.parse(raw);
+    const valid=Number.isFinite(time)&&/^\d{4}-\d{2}-\d{2}$/.test(day)&&
+      (rawDate?new Date(time).toISOString().slice(0,10)===raw:/(?:Z|[+-]\d{2}:\d{2})$/i.test(raw));
+    return {event,day:valid?day:'',time:valid&&!dateOnly?time:null};
+  });
+  return keys.sort((a,b)=>{
+    if(!a.day||!b.day)return Number(!a.day)-Number(!b.day);
+    const day=b.day.localeCompare(a.day);if(day)return day;
+    if(a.time===null||b.time===null)return Number(a.time===null)-Number(b.time===null);
+    return b.time-a.time;
+  }).map(key=>key.event);
+}
 function historyDetails(application){
   const holder=node('div','',paragraph('展开后读取该岗位的时间线。','meta'));
   const box=details('查看时间线',holder);let loaded=false;
@@ -653,7 +684,20 @@ function historyDetails(application){
     try{
       const response=await request('/api/history?id='+encodeURIComponent(application.id));
       const events=Array.isArray(response)?response:response.events||response.history||[];
-      holder.replaceChildren(events.length?list(events.map(e=>row([node('strong','',statusName(e.status)),' ',badge(e.applied===0||e.applied===false?'仅保留历史':'已记录'),shortMeta(e.received_at?'邮件 '+niceDate(e.received_at):null,e.created_at?'导入 '+niceDate(e.created_at):null),e.notes?paragraph(Array.isArray(e.notes)?e.notes.join('；'):e.notes,'meta'):null],link('来源',e.source_url,'btn small')))):empty('还没有已确认的导入通知。'));
+      if(!events.length){holder.replaceChildren(empty('还没有已确认的导入通知。'));return;}
+      const order=field('history','order','时间线排序',{kind:'select',value:'imported',options:[['imported','导入时间：新到旧'],['sent','通知发送时间：新到旧']],hint:'发送时间未知置于末尾；仅有日期时，不推测具体时刻。'});
+      const select=qs('select',order),content=node('div');
+      const renderHistory=()=>{
+        const sorted=select.value==='sent'?sortHistoryBySent(events):events;
+        content.replaceChildren(list(sorted.map(e=>{
+          const item=row([node('strong','',statusName(e.status)),' ',badge(e.applied===0||e.applied===false?'仅保留历史':'已记录'),
+            shortMeta(historySentLabel(e),e.created_at?'导入 '+niceDate(e.created_at):null),
+            e.notes?paragraph(Array.isArray(e.notes)?e.notes.join('；'):e.notes,'meta'):null],link('来源',e.source_url,'btn small'));
+          item.id='history-event-'+e.id;return item;
+        })));
+      };
+      select.addEventListener('change',renderHistory);
+      holder.replaceChildren(order,content);renderHistory();
     }catch(e){loaded=false;holder.replaceChildren(paragraph(e.message,'meta'));}
   });
   return box;

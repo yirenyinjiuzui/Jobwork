@@ -39,6 +39,24 @@ class CompatibilityTests(unittest.TestCase):
   Store(self.src).save_application(dict(company='Fictional Legacy',title='Intern',status='submitted'))
   with closing(sqlite3.connect(self.src)) as c, c:c.execute('ALTER TABLE applications DROP COLUMN resume_label');c.execute('ALTER TABLE applications DROP COLUMN submitted_at')
   original=self.src.read_bytes();snapshot(self.src,self.dst);self.assertEqual(original,self.src.read_bytes());s=Store(self.dst);a=s.applications()[0];self.assertEqual(a['submitted_at'],'');self.assertEqual(s.save_application({'id':a['id'],'status':'interview'})['status'],'interview')
+ def test_legacy_history_precision_migration_preserves_original_timestamp(self):
+  from tracker import parse_notice
+  store=Store(self.src); app=store.save_application(dict(company='Fictional Legacy',title='Intern',status='submitted'))
+  raw='2026-12-09T00:00:00+08:00'
+  old=parse_notice('Your application for Intern was submitted. Reference: LEGACY','2026-12-09',company=app['company'],title=app['title'])
+  store.import_notice(old,id=app['id'])
+  with closing(sqlite3.connect(self.src)) as c, c:c.execute('ALTER TABLE history DROP COLUMN sent_precision')
+  original=self.src.read_bytes(); snapshot(self.src,self.dst); self.assertEqual(original,self.src.read_bytes())
+  restored=Store(self.dst); history=restored.history(app['id'])
+  self.assertEqual(history[0]['received_at'],raw); self.assertEqual(history[0]['sent_precision'],'legacy')
+  for reference,when in [('ALPHA','2026-12-09 00:00'),('BETA','2026-12-09'),('UNKNOWN','')]:
+   notice=parse_notice('Your application for Intern was submitted. Reference: '+reference,when,company=app['company'],title=app['title'])
+   restored.import_notice(notice,id=app['id'])
+  history=Store(self.dst).history(app['id'])
+  self.assertEqual([h['sent_precision'] for h in history],['unknown','date','exact','legacy'])
+  self.assertEqual([h['received_at'] for h in history],['',raw,raw,raw])
+  verified=self.root/'new-backup.sqlite3'; snapshot(self.dst,verified)
+  self.assertEqual(Store(verified).history(app['id']),history)
  def test_cli_reject_preserves_current_and_source(self):
   self.make(';'.join('CREATE TABLE '+t+' (unrelated TEXT)' for t in ('applications','jobs','companies','sources','notifications','settings')))
   current=self.root/'current.sqlite3';Store(current).save_application(dict(company='Fictional Current',title='Intern'));before=[p.read_bytes() for p in (self.src,current)]
