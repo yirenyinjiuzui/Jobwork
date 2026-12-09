@@ -504,6 +504,15 @@ function tracking(){
   qs('select',filterField).addEventListener('change',e=>{statusFilter=e.target.value;applicationLimit=applicationPageSize;renderApplications(holder);});
   qs('select',typeField).addEventListener('change',e=>{applicationTypeFilter=e.target.value;applicationLimit=applicationPageSize;renderApplications(holder);});
   qs('select',sortField).addEventListener('change',e=>{applicationSort=e.target.value;applicationLimit=applicationPageSize;renderApplications(holder);});
+  const clearFilters=btn('清除筛选',()=>{
+    search='';statusFilter='';applicationTypeFilter='';applicationLimit=applicationPageSize;
+    qs('input',searchField).value='';
+    qs('select',filterField).value='';
+    qs('select',typeField).value='';
+    renderApplications(holder);
+    qs('input',searchField).focus();
+  },'small');
+  clearFilters.title='清空关键词、状态和岗位类型；保留排序、查看方式及编辑草稿';
   const resumeExamples=[state.profile?.resume_zh,state.profile?.resume_en].filter(Boolean)
     .map(x=>String(x).split(/[\\/]/).filter(Boolean).slice(-1)[0]).filter(Boolean);
   const editorCalendar=node('div','calendar-action',calendarContents(a));editorCalendar.id='editor-calendar';
@@ -540,7 +549,7 @@ function tracking(){
   editor.id='editor';
   return [head('工作台 / 03','投递追踪','区分每个岗位的状态，改期和延期留在同一条时间线。',[btn('+ 新增记录',()=>{currentEdit=null;render();qs('#editor')?.scrollIntoView();qs('#app-company')?.focus({preventScroll:true});},'primary'),link('导出全部投递 CSV','/api/export','btn')]),
     node('div','grid stack',editor,noticeCard(a)),
-    card('全部投递',node('div','inline',searchField,filterField,typeField,sortField,viewPicker),state.applications.some(hasCalendarDates)?node('div','actions',bulkCalendarLink(),paragraph('包含全部仍有日程的记录（含过去日期），不受列表筛选影响；仅下载，不自动同步。','subtle')):null,holder)];
+    card('全部投递',node('div','inline',searchField,filterField,typeField,sortField,viewPicker,clearFilters),state.applications.some(hasCalendarDates)?node('div','actions',bulkCalendarLink(),paragraph('包含全部仍有日程的记录（含过去日期），不受列表筛选影响；仅下载，不自动同步。','subtle')):null,holder)];
 }
 function sortApplications(rows){
   if(applicationSort==='updated')return rows;
@@ -565,7 +574,7 @@ function renderApplications(target,revealFrom=null){
   const rows=sortApplications(state.applications.filter(a=>(!statusFilter||a.status===statusFilter)&&(!applicationTypeFilter||a.career_type===applicationTypeFilter)).filter(recordSearch(search,true)));
   const visible=rows.slice(0,applicationLimit);
   target.replaceChildren(shortMeta('匹配 '+rows.length+' 条记录'+(visible.length<rows.length?' · 已显示 '+visible.length+' 条':'')));
-  if(!rows.length){target.append(empty('暂无匹配的投递。先建立一条投递记录，或导入模拟数据。'));return;}
+  if(!rows.length){target.append(empty(state.applications.length?'没有匹配的投递，请调整条件或点击「清除筛选」。':'暂无投递记录。先建立一条投递记录，或导入模拟数据。'));return;}
   if(search.normalize('NFKC').trim()||statusFilter||applicationTypeFilter){
     const url='/api/export?q='+encodeURIComponent(search)+'&status='+encodeURIComponent(statusFilter)+'&career_type='+encodeURIComponent(applicationTypeFilter);
     const exportLink=link('导出筛选结果 CSV（'+rows.length+' 条）',url,'btn small');
