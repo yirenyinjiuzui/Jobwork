@@ -395,11 +395,11 @@ function matchesFields(query,values){
   const fields=values.map(normalize);
   return terms.every(term=>fields.some(value=>value.includes(term)));
 }
-function recordSearch(query){
+function recordSearch(query,includeResume=false){
   const normalize=value=>String(value??'').normalize('NFKC').toLowerCase();
   const terms=normalize(query).trim().split(/\s+/).filter(Boolean);
   return record=>{
-    const fields=[record.company,record.title,record.location,record.requisition].map(normalize);
+    const fields=[record.company,record.title,record.location,record.requisition,...(includeResume?[record.resume_label]:[])].map(normalize);
     return terms.every(term=>fields.some(value=>value.includes(term)));
   };
 }
@@ -483,7 +483,7 @@ function renderJobs(target,reveal=null){
 
 function tracking(){
   const a=state.applications.find(a=>equalId(a.id,currentEdit))||{};
-  const searchField=field('app-filter','search','搜索记录',{kind:'search',value:search,placeholder:'输入公司、岗位或编号'});
+  const searchField=field('app-filter','search','搜索记录',{kind:'search',value:search,placeholder:'输入公司、岗位、地点、编号或简历版本'});
   const filterField=field('app-filter','status','当前状态',{kind:'select',value:statusFilter,options:[['','全部状态'],...Object.entries(statusLabels)]});
   const typeField=field('app-filter','career_type','岗位类型',{kind:'select',value:applicationTypeFilter,options:[['','全部类型'],...Object.entries(typeLabels)]});
   const sortField=field('app-filter','sort','显示排序',{kind:'select',value:applicationSort,options:[['updated','最近更新'],['submitted-desc','投递时间：新到旧'],['submitted-asc','投递时间：旧到新']]});
@@ -562,7 +562,7 @@ function sortApplications(rows){
 }
 function submissionStamp(a){return stamp(a,'submitted_at','投递')||'投递时间未知';}
 function renderApplications(target,revealFrom=null){
-  const rows=sortApplications(state.applications.filter(a=>(!statusFilter||a.status===statusFilter)&&(!applicationTypeFilter||a.career_type===applicationTypeFilter)).filter(recordSearch(search)));
+  const rows=sortApplications(state.applications.filter(a=>(!statusFilter||a.status===statusFilter)&&(!applicationTypeFilter||a.career_type===applicationTypeFilter)).filter(recordSearch(search,true)));
   const visible=rows.slice(0,applicationLimit);
   target.replaceChildren(shortMeta('匹配 '+rows.length+' 条记录'+(visible.length<rows.length?' · 已显示 '+visible.length+' 条':'')));
   if(!rows.length){target.append(empty('暂无匹配的投递。先建立一条投递记录，或导入模拟数据。'));return;}
