@@ -908,6 +908,36 @@ async function main(){
   const stored=await run("request('/api/state')");
   assert(stored.companies.some(c=>c.name==='Fictional Harbor Labs'));
   assert(stored.sources.some(c=>c.board==='harborfixture'));
+  // Reproduce source triage with simulated last-check metadata, never contacting real boards.
+  run(`state.sources=state.sources.map(s=>s.board==='harborfixture'?{...s,last_checked:'2026-12-10T09:00+08:00',last_error:'模拟部分返回，须核对'}:s.board==='summitfixture'?{...s,last_checked:'2026-12-10T09:00+08:00',last_error:''}:s);sourceSearch='Fictional Labs';render()`);
+  const sourceHealth=byid('source-filter-health');
+  const chooseHealth=value=>{sourceHealth.value=value;sourceHealth.handlers.change({target:sourceHealth});};
+  byid('source-company').value='Unsaved source draft';
+  const healthLabels=()=>nodes(sourceHealth).filter(n=>n.tagName==='option').map(n=>n.textContent);
+  assert(healthLabels().includes('需核对（1）'));
+  assert(healthLabels().includes('上次未报错（1）'));
+  chooseHealth('attention');
+  assert(byid('source-results').textContent.includes('Fictional Harbor Labs'));
+  assert(!byid('source-results').textContent.includes('Fictional Summit Labs'));
+  assert(byid('source-results').textContent.includes('模拟部分返回，须核对'));
+  assert.equal(byid('source-company').value,'Unsaved source draft');
+  chooseHealth('ok');
+  assert(byid('source-results').textContent.includes('Fictional Summit Labs'));
+  assert(!byid('source-results').textContent.includes('Fictional Harbor Labs'));
+  chooseHealth('unchecked');
+  assert(!byid('source-results').textContent.includes('Fictional Harbor Labs'));
+  assert(!byid('source-results').textContent.includes('Fictional Summit Labs'));
+  chooseHealth('attention');
+  await run('refresh()');
+  assert.equal(byid('source-filter-health').value,'attention');
+  assert.deepEqual((await run("request('/api/state')")).sources,stored.sources);
+  const freshSourceSearch=byid('source-filter-search');
+  freshSourceSearch.value='Fictional Labs';freshSourceSearch.handlers.input({target:freshSourceSearch});
+  const currentHealth=byid('source-filter-health');currentHealth.value='unchecked';currentHealth.handlers.change({target:currentHealth});
+  assert(byid('source-results').textContent.includes('Fictional Harbor Labs'));
+  assert(byid('source-results').textContent.includes('Fictional Summit Labs'));
+  currentHealth.value='';currentHealth.handlers.change({target:currentHealth});
+
   searchJobs('Discovery Pagination');
   const paginationRoute=byid('job-filter-route');paginationRoute.value='hk';paginationRoute.handlers.change({target:paginationRoute});
   const jobResults=()=>byid('job-results');

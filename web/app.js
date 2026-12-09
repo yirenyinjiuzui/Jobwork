@@ -10,7 +10,7 @@ const providerLabels = {greenhouse:'Greenhouse', greenhouse_eu:'Greenhouse 欧�
 const emptyState = () => ({applications:[],companies:[],sources:[],jobs:[],notifications:[],today:[],profile:{}});
 let pendingActions=0, pollActive=false, desktopAlerts=false;
 let captureDraft=null, applicationView='list', applicationSort='updated';
-let companySearch='', sourceSearch='';
+let companySearch='', sourceSearch='', sourceHealthFilter='';
 const applicationPageSize=150;
 let applicationLimit=applicationPageSize;
 const jobPageSize=120;
@@ -325,18 +325,29 @@ function discovery(){
   const sourceHolder=node('div');sourceHolder.id='source-results';
   const companyFilter=field('company-filter','search','搜索公司',{kind:'search',value:companySearch,placeholder:'公司名、备注或网址'});
   const sourceFilter=field('source-filter','search','搜索来源',{kind:'search',value:sourceSearch,placeholder:'公司、来源类型或标识'});
+  const healthLabels=[['','全部'],['attention','需核对'],['unchecked','未检查'],['ok','上次未报错']];
+  const sourceHealth=field('source-filter','health','来源检查状态',{kind:'select',value:sourceHealthFilter,options:healthLabels,hint:'仅依据上次本地检查记录；需核对包含警告与错误，不等于岗位关闭。'});
+  const healthOf=s=>s.last_error?'attention':s.last_checked?'ok':'unchecked';
   const renderCompanies=()=>{
     const matches=state.companies.filter(c=>matchesFields(companySearch,[c.name,c.notes,c.website,c.career_url]));
     const companyRows=matches.map(c=>row([node('strong','',c.name),c.notes?paragraph(c.notes,'meta'):null],link('招聘官网',c.career_url,'btn small'),link('公司官网',c.website,'btn small'),btn('编辑',()=>{companyEdit=c.id;render();qs('#company-name')?.focus();},'small')));
     companyHolder.replaceChildren(shortMeta('匹配 '+matches.length+' / '+state.companies.length+' 家公司'),companyRows.length?list(companyRows):empty(state.companies.length?'没有匹配的公司。':'还没有目标公司。'));
   };
   const renderSources=()=>{
-    const matches=state.sources.filter(s=>matchesFields(sourceSearch,[s.company,s.provider,providerLabels[s.provider],s.board]));
+    const candidates=state.sources.filter(s=>matchesFields(sourceSearch,[s.company,s.provider,providerLabels[s.provider],s.board]));
+    const counts=new Map();
+    for(const source of candidates){const status=healthOf(source);counts.set(status,(counts.get(status)||0)+1);}
+    for(const option of qs('select',sourceHealth).children){
+      const label=healthLabels.find(([value])=>value===option.value)?.[1]||'';
+      option.textContent=label+'（'+(option.value?counts.get(option.value)||0:candidates.length)+'）';
+    }
+    const matches=candidates.filter(s=>!sourceHealthFilter||healthOf(s)===sourceHealthFilter);
     const sourceRows=matches.map(s=>row([node('strong','',s.company),' ',badge(providerLabels[s.provider]||s.provider),shortMeta(s.board,s.last_checked?'上次检查 '+niceDate(s.last_checked):'未检查'),s.last_error?paragraph(s.last_error,'meta'):null],btn('检查',()=>mutate('/api/source/check',{id:s.id},r=>checkMessage(r)),'small'),btn('编辑',()=>{sourceEdit=s.id;render();qs('#source-company')?.focus();},'small'),btn('移除',()=>{if(window.confirm('移除该招聘来源？'))return mutate('/api/source/delete',{id:s.id},'已移除来源。',()=>{if(equalId(sourceEdit,s.id))sourceEdit=null;});},'small')));
     sourceHolder.replaceChildren(shortMeta('匹配 '+matches.length+' / '+state.sources.length+' 个来源'),sourceRows.length?list(sourceRows):empty(state.sources.length?'没有匹配的招聘来源。':'添加来源后再点「检查」。'));
   };
   qs('input',companyFilter).addEventListener('input',e=>{companySearch=e.target.value;renderCompanies();});
   qs('input',sourceFilter).addEventListener('input',e=>{sourceSearch=e.target.value;renderSources();});
+  qs('select',sourceHealth).addEventListener('change',e=>{sourceHealthFilter=e.target.value;renderSources();});
   renderCompanies();renderSources();
   const draft=captureDraft||{};
   const manual=form(node('div','fields',
@@ -379,7 +390,7 @@ function discovery(){
   resetFilters.title='清空关键词、范围和台账关联，恢复只看开放岗位；保留排序与录入草稿';
   const jobHolder=node('div');jobHolder.id='job-results';renderJobs(jobHolder);
   return [head('工作台 / 02','公司与岗位','收藏招聘入口，监测公开职位，把值得投的岗位放进台账。',[btn('检查全部招聘源',()=>mutate('/api/source/check',{},r=>checkMessage(r)),'primary')]),
-    node('div','grid equal stack',card('目标公司',paragraph('添加公司官网和校招入口。','meta'),companyForm,companyFilter,companyHolder),card('招聘来源',paragraph('仅检查公开招聘接口，不登录、不绕过站点限制。','meta'),sourceForm,sourceFilter,sourceHolder)),
+    node('div','grid equal stack',card('目标公司',paragraph('添加公司官网和校招入口。','meta'),companyForm,companyFilter,companyHolder),card('招聘来源',paragraph('仅检查公开招聘接口，不登录、不绕过站点限制。','meta'),sourceForm,node('div','inline',sourceFilter,sourceHealth),sourceHolder)),
     card('可投岗位',paragraph('公开招聘接口不一定提供毕业或到岗条件；职位详情和资格以原始入口为准。','meta'),node('div','inline',routeField,searchField,linkField,sortField,node('label','check',only,'只看开放岗位'),resetFilters),jobHolder,manualDetails)];
 }
 function checkMessage(r){
