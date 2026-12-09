@@ -665,7 +665,7 @@ async function main(){
     ['Morning','2026-12-01T09:00+08:00','submitted'],
     ['Other status','2026-12-02','waiting']
   ]){
-    const result=await run(`request('/api/application',${JSON.stringify({company:'Sort Fixture',title,submitted_at,status})})`);
+    const result=await run(`request('/api/application',${JSON.stringify({company:'Sort Fixture',title,submitted_at,status,career_type:title==='Date only'?'graduate':title==='Unknown'?'other':'intern'})})`);
     sortedFixtures.push(result.application);
   }
   await run('refresh()');run("statusFilter='submitted';search='Sort Fixture';applicationView='list';render()");
@@ -680,6 +680,18 @@ async function main(){
   assert.deepEqual(sortedTitles(),['Old','Morning','Evening','Date only','Unknown']);
   await click('看板');assert.deepEqual(sortedTitles(),['Old','Morning','Evening','Date only','Unknown']);
   chooseOrder('updated');assert.deepEqual(sortedTitles(),sortedFixtures.filter(a=>a.status==='submitted').reverse().map(a=>a.title));
+  const typeFilter=byid('app-filter-career_type');
+  const setType=value=>{typeFilter.value=value;typeFilter.handlers.change({target:typeFilter});};
+  setType('intern');assert.deepEqual(sortedTitles(),['Morning','Evening','Old']);
+  const typeCsv=nodes(byid('application-results')).find(n=>n.tagName==='a'&&n.textContent==='导出筛选结果 CSV（3 条）');
+  assert(typeCsv&&typeCsv.href.includes('career_type=intern'));
+  const typeCsvText=await (await fetch(typeCsv.href)).text();
+  assert.equal(typeCsvText.trim().split(/\r?\n/).length,4);
+  assert(!typeCsvText.includes('Date only'));
+  await click('列表');assert.deepEqual(sortedTitles(),['Morning','Evening','Old']);
+  setType('graduate');assert.deepEqual(sortedTitles(),['Date only']);
+  setType('other');assert.deepEqual(sortedTitles(),['Unknown']);
+  setType('');assert.equal(sortedTitles().length,5);
   run("statusFilter='';search='';applicationView='list';render()");
   // Large synthetic ledger: the API returns all records, and older rows must remain reachable.
   for(let i=0;i<151;i++)await run(`request('/api/application',{company:'Pagination Fixture',title:'Synthetic pagination ${String(i).padStart(3,'0')}',requisition:'PAGE-${i}',status:'submitted'})`);
