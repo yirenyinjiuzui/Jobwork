@@ -365,10 +365,22 @@ function discovery(){
   const sortField=field('job-filter','sort','岗位排序',{kind:'select',value:jobSort,options:[['','默认顺序'],['deadline-asc','截止日期：早到晚']]});
   qs('select',sortField).addEventListener('change',e=>{jobSort=e.target.value;resetJobLimits();renderJobs(jobHolder);});
   const only=node('input');only.type='checkbox';only.checked=openOnly;only.addEventListener('change',()=>{openOnly=only.checked;resetJobLimits();renderJobs(jobHolder);});
+  const resetFilters=btn('恢复默认筛选',()=>{
+    jobRoute='';jobSearch='';jobLinkFilter='';openOnly=true;
+    rememberJobLinkFilter(jobLinkFilter);
+    qs('select',routeField).value='';
+    qs('input',searchField).value='';
+    qs('select',linkField).value='';
+    only.checked=true;
+    resetJobLimits();
+    renderJobs(jobHolder);
+    qs('input',searchField).focus();
+  },'small');
+  resetFilters.title='清空关键词、范围和台账关联，恢复只看开放岗位；保留排序与录入草稿';
   const jobHolder=node('div');jobHolder.id='job-results';renderJobs(jobHolder);
   return [head('工作台 / 02','公司与岗位','收藏招聘入口，监测公开职位，把值得投的岗位放进台账。',[btn('检查全部招聘源',()=>mutate('/api/source/check',{},r=>checkMessage(r)),'primary')]),
     node('div','grid equal stack',card('目标公司',paragraph('添加公司官网和校招入口。','meta'),companyForm,companyFilter,companyHolder),card('招聘来源',paragraph('仅检查公开招聘接口，不登录、不绕过站点限制。','meta'),sourceForm,sourceFilter,sourceHolder)),
-    card('可投岗位',paragraph('公开招聘接口不一定提供毕业或到岗条件；职位详情和资格以原始入口为准。','meta'),node('div','inline',routeField,searchField,linkField,sortField,node('label','check',only,'只看开放岗位')),jobHolder,manualDetails)];
+    card('可投岗位',paragraph('公开招聘接口不一定提供毕业或到岗条件；职位详情和资格以原始入口为准。','meta'),node('div','inline',routeField,searchField,linkField,sortField,node('label','check',only,'只看开放岗位'),resetFilters),jobHolder,manualDetails)];
 }
 function checkMessage(r){
   const results=r?.results||[];
@@ -468,7 +480,7 @@ function renderJobs(target,reveal=null){
     target.append(renderList('jobs',visible));
     const additional=more('jobs','显示更多岗位',visible.length,rows.length);
     if(additional)target.append(additional);
-  }else target.append(empty('没有符合当前筛选的明确岗位。可查看待复核项或切回全部范围。'));
+  }else target.append(empty('没有符合当前筛选的明确岗位。可查看待复核项、调整条件或点击「恢复默认筛选」。'));
   if(review.length){
     const section=node('section','details',node('h3','','地点待复核（不计入香港实地实习）：'+review.length+' 个'+(visibleReview.length<review.length?' · 已显示 '+visibleReview.length+' 个':'')),paragraph('仍可查看、手动核对和收藏；没有删除或覆盖原地点。','meta'),renderList('review',visibleReview),more('review','显示更多待复核岗位',visibleReview.length,review.length));
     section.id='job-review-results';section.tabIndex=-1;target.append(section);
