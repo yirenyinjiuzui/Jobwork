@@ -715,7 +715,7 @@ async function main(){
     ['Morning','2026-12-01T09:00+08:00','submitted'],
     ['Other status','2026-12-02','waiting']
   ]){
-    const result=await run(`request('/api/application',${JSON.stringify({company:'Sort Fixture',title,submitted_at,status,career_type:title==='Date only'?'graduate':title==='Unknown'?'other':'intern'})})`);
+    const result=await run(`request('/api/application',${JSON.stringify({company:'Sort Fixture',title,submitted_at,status,resume_label:title==='Morning'||title==='Evening'?'English Resume V3':'',career_type:title==='Date only'?'graduate':title==='Unknown'?'other':'intern'})})`);
     sortedFixtures.push(result.application);
   }
   await run('refresh()');run("statusFilter='submitted';search='Sort Fixture';applicationView='list';render()");
@@ -742,6 +742,20 @@ async function main(){
   setType('graduate');assert.deepEqual(sortedTitles(),['Date only']);
   setType('other');assert.deepEqual(sortedTitles(),['Unknown']);
   setType('');assert.equal(sortedTitles().length,5);
+  // Resume version search applies to tracking only, and combines with other filters.
+  const resumeSearch=byid('app-filter-search');
+  resumeSearch.value='Sort Fixture Ｖ３';resumeSearch.handlers.input({target:resumeSearch});
+  assert.deepEqual(new Set(sortedTitles()),new Set(['Morning','Evening']));
+  await click('看板');assert.deepEqual(new Set(sortedTitles()),new Set(['Morning','Evening']));
+  const resumeCsv=nodes(byid('application-results')).find(n=>n.tagName==='a'&&n.textContent==='导出筛选结果 CSV（2 条）');
+  assert(resumeCsv);
+  const resumeCsvText=await (await fetch(resumeCsv.href)).text();
+  assert.equal(resumeCsvText.trim().split(/\r?\n/).length,3);
+  assert(resumeCsvText.includes('English Resume V3'));
+  setType('graduate');assert.equal(sortedTitles().length,0);
+  setType('');
+  assert.equal(run("recordSearch('V3')({company:'Sort Fixture',title:'Morning',resume_label:'English Resume V3'})"),false);
+  await click('列表');assert.deepEqual(new Set(sortedTitles()),new Set(['Morning','Evening']));
   run("statusFilter='';search='';applicationView='list';render()");
   // Large synthetic ledger: the API returns all records, and older rows must remain reachable.
   for(let i=0;i<151;i++)await run(`request('/api/application',{company:'Pagination Fixture',title:'Synthetic pagination ${String(i).padStart(3,'0')}',requisition:'PAGE-${i}',status:'submitted'})`);

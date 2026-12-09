@@ -214,7 +214,7 @@ class Handler(BaseHTTPRequestHandler):
         if status or career_type or terms:
             rows=[row for row in rows if (not status or row['status']==status)
                   and (not career_type or row['career_type']==career_type)
-                  and all(any(term in normalize(row.get(field)) for field in ('company','title','location','requisition')) for term in terms)]
+                  and all(any(term in normalize(row.get(field)) for field in ('company','title','location','requisition','resume_label')) for term in terms)]
         output=io.StringIO()
         writer=csv.writer(output)
         fields=('company','title','requisition','location','career_type','status','deadline','interview_at','next_action','source_url','resume_label','updated_at','interview_reply_by','submitted_at','follow_up_on')
