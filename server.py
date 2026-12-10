@@ -173,6 +173,8 @@ class Handler(BaseHTTPRequestHandler):
                 self.reply(self.server.store.state())
             elif p.path=='/api/history':
                 self.reply(self.server.store.history(parse_qs(p.query).get('id',[''])[0]))
+            elif p.path=='/api/history/recent':
+                self.reply(self.server.store.recent_history())
             elif p.path=='/api/export':
                 self.export(parse_qs(p.query, keep_blank_values=True))
             elif p.path in ('/api/calendar/all','/api/calendar/filtered'):

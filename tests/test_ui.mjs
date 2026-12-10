@@ -293,6 +293,19 @@ async function main(){
   await click('列表');
   const history=await run("request('/api/history?id='+currentEdit)");
   assert(Array.isArray(history)&&history[0].status==='interview');
+  const recent=await run("request('/api/history/recent')");
+  assert(recent.events.some(e=>e.application_id===current.id&&e.status==='interview'));
+  assert(recent.events.every(e=>!('notes' in e)&&!('source_url' in e)&&!('fingerprint' in e)));
+  const recentBox=nodes(root).find(e=>e.tagName==='details'&&e.children[0]?.textContent==='近期确认通知（全部岗位）');
+  assert(recentBox);
+  const beforeRecent=await run("request('/api/state')");
+  byid('app-title').value='Keep draft while reading';
+  recentBox.open=true;await recentBox.handlers.toggle();
+  assert(recentBox.textContent.includes('面试'));
+  assert(recentBox.textContent.includes(current.company));
+  assert.equal(byid('app-title').value,'Keep draft while reading');
+  assert.deepEqual(await run("request('/api/state')"),beforeRecent);
+
   run("setTab('profile')");
   assert.equal(byid('profile-coverage-education').textContent,'0/0');
   const basic=byid('resume-section-basic');
