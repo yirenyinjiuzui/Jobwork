@@ -74,6 +74,29 @@ const text=()=>byid('content').textContent;
 const submit=async(field)=>{const e=byid(field);const form=nodes(root).find(x=>x.tagName==='form'&&nodes(x).includes(e));assert(form,'form for '+field);form.handlers.submit({preventDefault(){}});for(let i=0;i<100;i++){if(!run('pendingActions'))return;await new Promise(r=>setTimeout(r,15));}throw Error('form timeout');};
 async function main(){
   await run('refresh()');assert(text().includes('今天先做什么'));
+  // Hong Kong midnight and inclusive seven/thirty-day boundaries; explicit dates only.
+  const syntheticActivity=[
+    {status:'closed',submitted_at:'2026-12-09T16:00:00Z'},
+    {status:'waiting',submitted_at:'2026-12-09T15:59:00Z'},
+    {status:'interview',submitted_at:'2026-12-04'},
+    {status:'closed',submitted_at:'2026-12-03'},
+    {status:'offer',submitted_at:'2026-11-11'},
+    {status:'closed',submitted_at:'2026-11-10'},
+    {status:'waiting',submitted_at:'2026-12-11'},
+    {status:'waiting',submitted_at:'2026-02-30'},
+    {status:'waiting',submitted_at:'2026-12-10',date_precision:{submitted_at:'estimated'}},
+    {status:'submitted',updated_at:'2026-12-10'},
+    {status:'saved',created_at:'2026-12-10'}
+  ];
+  const activity=run(`submissionActivity(${JSON.stringify(syntheticActivity)},new Date('2026-12-09T16:05:00Z'))`);
+  assert.deepEqual(JSON.parse(JSON.stringify(activity)),{today:'2026-12-10',week:'2026-12-04',month:'2026-11-11',todayCount:1,weekCount:3,monthCount:5,unknown:3,future:1});
+  const beforeActivity=await run("request('/api/state')");
+  run(`state.applications=${JSON.stringify(syntheticActivity)};render()`);
+  assert(byid('dashboard-submission-activity').textContent.includes('近期投递记录（香港日期）'));
+  assert(byid('dashboard-submission-activity').textContent.includes('近 7 天'));
+  assert.deepEqual((await run("request('/api/state')")).applications,beforeActivity.applications);
+  await run('refresh()');
+
   run(`state.notifications=Array.from({length:250},(_,i)=>({id:300-i,title:'Fictional Recent '+i,read:1}));state.older_unread_notifications=Array.from({length:13},(_,i)=>({id:50-i,title:'Fictional Older '+i,read:0}));state.unread_notification_count=13;render()`);
   const reminderCard=nodes(root).find(e=>e.tagName==='section'&&e.textContent.includes('岗位提醒'));
   assert(reminderCard);
