@@ -559,28 +559,54 @@ function tracking(){
   const typeField=field('app-filter','career_type','岗位类型',{kind:'select',value:applicationTypeFilter,options:[['','全部类型'],...Object.entries(typeLabels)]});
   const sortField=field('app-filter','sort','显示排序',{kind:'select',value:applicationSort,options:[['updated','最近更新'],['submitted-desc','投递时间：新到旧'],['submitted-asc','投递时间：旧到新'],['schedule-asc','最早日程：早到晚']]});
   const holder=node('div');holder.id='application-results';holder.tabIndex=-1;
+  // Facets show all keyword/type matches (including hidden pages), ignoring the
+  // current status filter so users can jump directly to another stage.
+  const facets=[['','全部'],...Object.entries(statusLabels)].map(([status,label])=>{
+    const button=btn(label,()=>{
+      statusFilter=status;
+      qs('select',filterField).value=status;
+      applicationLimit=applicationPageSize;
+      renderResults();
+    },'small view-choice');
+    button.id='app-facet-'+(status||'all');
+    button.setAttribute('aria-controls',holder.id);
+    return {status,label,button};
+  });
+  const facetGroup=node('div','actions',facets.map(f=>f.button));
+  facetGroup.setAttribute('role','group');
+  facetGroup.setAttribute('aria-label','按状态快速筛选');
+  const renderResults=(revealFrom=null)=>{
+    const candidates=applicationCandidates();
+    const counts=new Map();
+    for(const a of candidates)counts.set(a.status,(counts.get(a.status)||0)+1);
+    for(const {status,label,button} of facets){
+      button.textContent=label+' '+(status?counts.get(status)||0:candidates.length);
+      button.setAttribute('aria-pressed',String(status===statusFilter));
+    }
+    renderApplications(holder,revealFrom,candidates,renderResults);
+  };
   const switches=['list','board'].map(view=>{
     const b=btn(view==='list'?'列表':'看板',()=>{
       applicationView=view;
       switches.forEach((x,i)=>x.setAttribute('aria-pressed',String((i===0?'list':'board')===view)));
-      renderApplications(holder);
+      renderResults();
     },'view-choice');
     b.setAttribute('aria-pressed',String(view===applicationView));
     b.setAttribute('aria-controls',holder.id);
     return b;
   });
   const viewPicker=node('div','view-switch',switches);viewPicker.setAttribute('role','group');viewPicker.setAttribute('aria-label','投递查看方式');
-  renderApplications(holder);
-  qs('input',searchField).addEventListener('input',e=>{search=e.target.value;applicationLimit=applicationPageSize;renderApplications(holder);});
-  qs('select',filterField).addEventListener('change',e=>{statusFilter=e.target.value;applicationLimit=applicationPageSize;renderApplications(holder);});
-  qs('select',typeField).addEventListener('change',e=>{applicationTypeFilter=e.target.value;applicationLimit=applicationPageSize;renderApplications(holder);});
-  qs('select',sortField).addEventListener('change',e=>{applicationSort=e.target.value;applicationLimit=applicationPageSize;renderApplications(holder);});
+  renderResults();
+  qs('input',searchField).addEventListener('input',e=>{search=e.target.value;applicationLimit=applicationPageSize;renderResults();});
+  qs('select',filterField).addEventListener('change',e=>{statusFilter=e.target.value;applicationLimit=applicationPageSize;renderResults();});
+  qs('select',typeField).addEventListener('change',e=>{applicationTypeFilter=e.target.value;applicationLimit=applicationPageSize;renderResults();});
+  qs('select',sortField).addEventListener('change',e=>{applicationSort=e.target.value;applicationLimit=applicationPageSize;renderResults();});
   const clearFilters=btn('清除筛选',()=>{
     search='';statusFilter='';applicationTypeFilter='';applicationLimit=applicationPageSize;
     qs('input',searchField).value='';
     qs('select',filterField).value='';
     qs('select',typeField).value='';
-    renderApplications(holder);
+    renderResults();
     qs('input',searchField).focus();
   },'small');
   clearFilters.title='清空关键词、状态和岗位类型；保留排序、查看方式及编辑草稿';
@@ -620,7 +646,7 @@ function tracking(){
   editor.id='editor';
   return [head('工作台 / 03','投递追踪','区分每个岗位的状态，改期和延期留在同一条时间线。',[btn('+ 新增记录',()=>{currentEdit=null;render();qs('#editor')?.scrollIntoView();qs('#app-company')?.focus({preventScroll:true});},'primary'),link('导出全部投递 CSV','/api/export','btn')]),
     node('div','grid stack',editor,noticeCard(a)),
-    card('全部投递',node('div','inline',searchField,filterField,typeField,sortField,viewPicker,clearFilters),state.applications.some(hasCalendarDates)?node('div','actions',bulkCalendarLink(),paragraph('包含全部仍有日程的记录（含过去日期），不受列表筛选影响；仅下载，不自动同步。','subtle')):null,holder)];
+    card('全部投递',node('div','inline',searchField,filterField,typeField,sortField,viewPicker,clearFilters),paragraph('按关键词和岗位类型统计各状态（含未展开记录），点击状态快速切换。','subtle'),facetGroup,state.applications.some(hasCalendarDates)?node('div','actions',bulkCalendarLink(),paragraph('包含全部仍有日程的记录（含过去日期），不受列表筛选影响；仅下载，不自动同步。','subtle')):null,holder)];
 }
 // Use only dates relevant to the current stage, matching calendar scope.
 function earliestScheduleDate(a){
@@ -652,8 +678,11 @@ function sortApplications(rows){
   }).map(x=>x.a);
 }
 function submissionStamp(a){return stamp(a,'submitted_at','投递')||'投递时间未知';}
-function renderApplications(target,revealFrom=null){
-  const rows=sortApplications(state.applications.filter(a=>(!statusFilter||a.status===statusFilter)&&(!applicationTypeFilter||a.career_type===applicationTypeFilter)).filter(recordSearch(search,true)));
+function applicationCandidates(){
+  return state.applications.filter(a=>!applicationTypeFilter||a.career_type===applicationTypeFilter).filter(recordSearch(search,true));
+}
+function renderApplications(target,revealFrom,candidates,renderResults){
+  const rows=sortApplications(candidates.filter(a=>!statusFilter||a.status===statusFilter));
   const visible=rows.slice(0,applicationLimit);
   target.replaceChildren(shortMeta('匹配 '+rows.length+' 条记录'+(visible.length<rows.length?' · 已显示 '+visible.length+' 条':'')));
   if(applicationSort==='schedule-asc')target.append(paragraph('按当前状态相关的最早日程排列（含过去日期、个人跟进；同日未注明时刻置于明确时刻之后，无日程置底）。看板在各状态列内排序。','subtle'));
@@ -668,7 +697,7 @@ function renderApplications(target,revealFrom=null){
     if(filteredCalendar)filteredCalendar.title='仅包含匹配投递的现有日程；重复导入可能产生重复日程';
     target.append(node('div','actions',exportLink,filteredCalendar,paragraph('包含全部匹配记录，不限当前显示数量；显示排序不改变导出顺序。'+(calendarCount?' 筛选日程仅包含匹配投递中可导出的日程（含过去日期），不自动同步。':''),'subtle')));
   }
-  if(applicationView==='board')target.append(applicationBoard(visible,target,rows));
+  if(applicationView==='board')target.append(applicationBoard(visible,rows,renderResults));
   else target.append(list(visible.map(a=>{const item=row([node('strong','',a.title),' ',badge(statusName(a.status),a.status),
     shortMeta(a.company,a.location,a.requisition?'编号 '+a.requisition:null,a.resume_label?'简历 '+a.resume_label:null),
     a.assessment_tasks?.length?details('各测评状态',list(a.assessment_tasks.map(t=>paragraph(t.id+'：'+(t.completed?'已完成，等待结果':'待完成')+(t.deadline?' · '+t.deadline+' · '+(t.precision==='estimated'?'估算':'原记录时间'):''),'meta')))):null,
@@ -678,7 +707,7 @@ function renderApplications(target,revealFrom=null){
   if(visible.length<rows.length){
     const more=btn('显示更多投递',()=>{
       applicationLimit+=applicationPageSize;
-      renderApplications(target,visible.length);
+      renderResults(visible.length);
     },'small');
     more.id='application-more';
     target.append(node('div','actions',more));
@@ -694,7 +723,7 @@ function renderApplications(target,revealFrom=null){
 function editApplicationButton(a){
   return btn('查看／修改',()=>{currentEdit=a.id;render();qs('#editor')?.scrollIntoView();qs('#app-company')?.focus({preventScroll:true});},'small');
 }
-function applicationBoard(applications,target,matchingApplications){
+function applicationBoard(applications,matchingApplications,renderResults){
   const groups=Object.entries(statusLabels).filter(([k])=>!statusFilter||statusFilter===k);
   const totals=new Map();
   for(const a of matchingApplications)totals.set(a.status,(totals.get(a.status)||0)+1);
@@ -722,7 +751,7 @@ function applicationBoard(applications,target,matchingApplications){
             if(updated&&reply?.value===fieldDate(a.interview_reply_by))reply.value=fieldDate(updated.interview_reply_by);
             qs('#editor-calendar')?.replaceChildren(...calendarContents(updated||{...a,status:next}));
           }
-          renderApplications(target);
+          renderResults();
           (qs('#board-'+a.id+'-status')||qs('#app-filter-status'))?.focus({preventScroll:true});
         }
         announce('已将「'+a.title+'」更新为'+statusName(next)+'。');
