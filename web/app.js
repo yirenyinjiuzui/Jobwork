@@ -804,16 +804,24 @@ function sortHistoryBySent(events){
 // Explicit, read-only review of recent confirmed imports. No email body, links
 // or edit/session switching, and no implication that historical status is current.
 function recentNoticeHistory(){
-  const holder=node('div','',paragraph('展开后读取最新确认导入的通知（最多 50 条）。','meta'));
+  const status=paragraph('展开后读取最新确认导入的通知（最多 50 条）。','meta');
+  status.setAttribute('role','status');
+  status.setAttribute('aria-live','polite');
+  const results=node('div');
+  // Keep the refresh/retry control and status above the variable-length list.
+  // aria-disabled plus the busy guard retains focus while the request is pending.
+  const refreshButton=btn('刷新近期通知',null,'small');
+  const holder=node('div','',node('div','actions',refreshButton,status),results);
   const box=details('近期确认通知（全部岗位）',holder);
   let busy=false;
   const load=async()=>{
     if(busy)return;
     busy=true;
-    holder.replaceChildren(paragraph('读取中…','meta'));
+    refreshButton.setAttribute('aria-disabled','true');
+    status.textContent='读取中…';
     try{
       const result=await request('/api/history/recent');
-      holder.replaceChildren(node('div','',
+      results.replaceChildren(node('div','',
         paragraph('按导入时间从新到旧；显示的是通知中的状态，不是岗位当前状态。只含已确认导入的通知，不是完整状态变更记录。','subtle'),
         result.events.length?list(result.events.map(e=>row([
           node('strong','',e.company+' · '+e.title),
@@ -821,11 +829,19 @@ function recentNoticeHistory(){
           badge('通知状态：'+statusName(e.status)),' ',badge(e.applied===0?'仅保留历史':'已记录'),
           shortMeta(historySentLabel(e),e.created_at?'导入 '+niceDate(e.created_at):null)
         ]))):empty('尚无已确认导入的通知。'),
-        result.has_more?paragraph('仅显示最近 50 条；更早的通知可在单个岗位时间线查看。','meta'):null,
-        btn('刷新近期通知',load,'small')));
-    }catch(e){holder.replaceChildren(paragraph(e.message,'meta'),btn('重试读取',load,'small'));}
-    finally{busy=false;}
+        result.has_more?paragraph('仅显示最近 50 条；更早的通知可在单个岗位时间线查看。','meta'):null));
+      refreshButton.textContent='刷新近期通知';
+      status.textContent='已刷新，显示 '+result.events.length+' 条通知'+(result.has_more?'（还有更早的通知）':'')+'。';
+    }catch(e){
+      results.replaceChildren();
+      status.textContent='读取失败：'+e.message;
+      refreshButton.textContent='重试读取';
+    }finally{
+      busy=false;
+      refreshButton.setAttribute('aria-disabled','false');
+    }
   };
+  refreshButton.addEventListener('click',load);
   box.addEventListener('toggle',()=>{if(box.open)return load();});
   return box;
 }
