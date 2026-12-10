@@ -49,6 +49,26 @@ class API(unittest.TestCase):
             self.assertEqual(e.code,expect)
             return json.load(e)
 
+    def test_recent_confirmed_notice_index_is_bounded_and_read_only(self):
+        with tempfile.TemporaryDirectory() as folder:
+            store=Store(Path(folder)/'recent.sqlite3')
+            self.assertEqual(store.recent_history(),{'events':[],'has_more':False})
+            a=store.save_application(dict(company='Fiction A',title='Analyst',status='submitted'))
+            b=store.save_application(dict(company='Fiction B',title='Engineer',status='waiting'))
+            with store.connect(True) as db:
+                for i in range(51):
+                    db.execute("""INSERT INTO history(application_id,fingerprint,created_at,received_at,status,source_url,notes,applied)
+                        VALUES (?,?,?,?,?,?,?,?)""",(a['id'] if i%2 else b['id'],str(i),'2026-12-10T10:00:00+08:00','2026-12-09','interview','https://example.invalid/private','PRIVATE NOTICE',i%2))
+            before=store.applications()
+            result=store.recent_history()
+            self.assertTrue(result['has_more'])
+            self.assertEqual([event['id'] for event in result['events']],list(range(51,1,-1)))
+            self.assertEqual({e['company'] for e in result['events']},{'Fiction A','Fiction B'})
+            self.assertEqual({e['applied'] for e in result['events']},{0,1})
+            self.assertTrue(all('notes' not in e and 'source_url' not in e and 'fingerprint' not in e for e in result['events']))
+            self.assertEqual(store.applications(),before)
+            self.assertEqual(len(store.history(a['id']))+len(store.history(b['id'])),51)
+
     def test_mail_submission_chronology_and_changed_confirmation(self):
         from test_mail_chronology import BASE
         from email.message import EmailMessage

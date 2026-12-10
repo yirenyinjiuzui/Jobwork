@@ -293,6 +293,37 @@ async function main(){
   await click('列表');
   const history=await run("request('/api/history?id='+currentEdit)");
   assert(Array.isArray(history)&&history[0].status==='interview');
+  const recent=await run("request('/api/history/recent')");
+  assert(recent.events.some(e=>e.application_id===current.id&&e.status==='interview'));
+  assert(recent.events.every(e=>!('notes' in e)&&!('source_url' in e)&&!('fingerprint' in e)));
+  const recentBox=nodes(root).find(e=>e.tagName==='details'&&e.children[0]?.textContent==='近期确认通知（全部岗位）');
+  assert(recentBox);
+  const beforeRecent=await run("request('/api/state')");
+  byid('app-title').value='Keep draft while reading';
+  recentBox.open=true;await recentBox.handlers.toggle();
+  assert(recentBox.textContent.includes('面试'));
+  assert(recentBox.textContent.includes(current.company));
+  const refreshRecent=nodes(recentBox).find(n=>n.tagName==='button'&&n.textContent==='刷新近期通知');
+  refreshRecent.focus();
+  await refreshRecent.handlers.click();
+  assert(nodes(recentBox).includes(refreshRecent),'refresh button remains mounted after successful read');
+  assert.equal(document.activeElement,refreshRecent);
+  assert(recentBox.textContent.includes('已刷新'));
+  run("globalThis.recentOriginalFetch=fetch; globalThis.fetch=(p,i)=>p==='/api/history/recent'?Promise.resolve({ok:false,status:503,json:async()=>({error:'Synthetic 503'})}):recentOriginalFetch(p,i)");
+  await refreshRecent.handlers.click();
+  assert(nodes(recentBox).includes(refreshRecent),'retry uses the same mounted button');
+  assert.equal(document.activeElement,refreshRecent);
+  assert(recentBox.textContent.includes('Synthetic 503'));
+  assert.equal(refreshRecent.textContent,'重试读取');
+  run("globalThis.fetch=recentOriginalFetch");
+  await refreshRecent.handlers.click();
+  assert.equal(refreshRecent.textContent,'刷新近期通知');
+  assert(recentBox.textContent.includes('已刷新'));
+  assert.equal(document.activeElement,refreshRecent);
+
+  assert.equal(byid('app-title').value,'Keep draft while reading');
+  assert.deepEqual(await run("request('/api/state')"),beforeRecent);
+
   run("setTab('profile')");
   assert.equal(byid('profile-coverage-education').textContent,'0/0');
   const basic=byid('resume-section-basic');
