@@ -9,7 +9,7 @@ const typeLabels = {intern:'实习', graduate:'校招', other:'其他／待核�
 const providerLabels = {greenhouse:'Greenhouse', greenhouse_eu:'Greenhouse 欧洲', lever:'Lever', lever_eu:'Lever 欧洲', ashby:'Ashby', smartrecruiters:'SmartRecruiters', demo:'演示数据'};
 const emptyState = () => ({applications:[],companies:[],sources:[],jobs:[],notifications:[],today:[],profile:{}});
 let pendingActions=0, pollActive=false, desktopAlerts=false;
-let captureDraft=null, applicationView='list', applicationSort='updated';
+let captureDraft=null, manualJobDraft=null, applicationView='list', applicationSort='updated';
 let companySearch='', sourceSearch='';
 const applicationPageSize=150;
 let applicationLimit=applicationPageSize;
@@ -338,7 +338,9 @@ function discovery(){
   qs('input',companyFilter).addEventListener('input',e=>{companySearch=e.target.value;renderCompanies();});
   qs('input',sourceFilter).addEventListener('input',e=>{sourceSearch=e.target.value;renderSources();});
   renderCompanies();renderSources();
-  const draft=captureDraft||{};
+  // Manual entries remain in this document only, separately from imported captures.
+  const imported=Boolean(captureDraft);
+  const draft=captureDraft||manualJobDraft||{};
   const manual=form(node('div','fields',
     field('job','company','公司',{value:draft.company,required:true}),
     field('job','title','岗位名称',{value:draft.title,required:true}),
@@ -350,12 +352,19 @@ function discovery(){
     field('job','eligibility','毕业或资格要求',{value:draft.eligibility,placeholder:'例如：2027 届／硕士在读'}),
     field('job','start','到岗条件',{value:draft.start,placeholder:'例如：12 月起，每周 3 天'}),
     field('job','url','职位原始网址',{kind:'url',value:draft.url,placeholder:'https://…',maxLength:2200,full:true})),
-    f=>mutate('/api/job',actualData(f),'岗位已录入。',()=>{captureDraft=null;}),'录入岗位',captureDraft?[btn('放弃草稿',()=>{
+    f=>mutate('/api/job',actualData(f),'岗位已录入。',()=>{if(imported)captureDraft=null;else manualJobDraft=null;}),'录入岗位',imported?[btn('放弃草稿',()=>{
       if(window.confirm('放弃这个尚未保存的岗位草稿？')){captureDraft=null;render();qs('#manual-job summary')?.focus();}
-    })]:[]);
-  if(captureDraft)manual.addEventListener('input',()=>{captureDraft=actualData(manual);});
-  const manualDetails=details('手动录入岗位',captureDraft?node('div','notice warn','扩展导入的草稿尚未保存，请核对公司、岗位、截止日期与网页地址。'):null,paragraph('BOSS、企业自建官网等未接入的来源，可以粘贴分享链接，也可由扩展提取公开职位信息。','meta'),manual);
-  manualDetails.id='manual-job';manualDetails.open=Boolean(captureDraft);
+    })]:[btn('清空手动草稿',()=>{
+      if(!manualJobDraft||window.confirm('清空这个尚未保存的手动岗位草稿？')){
+        manualJobDraft=null;render();qs('#manual-job summary')?.focus();
+      }
+    })]);
+  manual.addEventListener('input',()=>{
+    if(imported)captureDraft=actualData(manual);
+    else manualJobDraft=Object.fromEntries([...new FormData(manual)].filter(([,v])=>typeof v==='string'));
+  });
+  const manualDetails=details('手动录入岗位',imported?node('div','notice warn','扩展导入的草稿尚未保存，请核对公司、岗位、截止日期与网页地址。'):null,paragraph('BOSS、企业自建官网等未接入的来源，可以粘贴分享链接，也可由扩展提取公开职位信息。','meta'),!imported?paragraph('手动录入草稿仅暂留当前浏览器文档；工作台内切换页面或更新列表不会清除，整页刷新或关闭后不会保留。','meta'):null,manual);
+  manualDetails.id='manual-job';manualDetails.open=Boolean(captureDraft||manualJobDraft);
   const routeField=field('job-filter','route','筛选范围',{kind:'select',value:jobRoute,options:[['','全部范围'],['hk','香港实习'],['cn','内地校招'],['intern','所有地区实习'],['graduate','所有地区校招']]});
   qs('select',routeField).addEventListener('change',e=>{jobRoute=e.target.value;resetJobLimits();renderJobs(jobHolder);});
   const searchField=field('job-filter','search','搜索岗位',{kind:'search',value:jobSearch,placeholder:'输入公司、岗位或地点'});
