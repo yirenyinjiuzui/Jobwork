@@ -9,7 +9,7 @@ const typeLabels = {intern:'实习', graduate:'校招', other:'其他／待核�
 const providerLabels = {greenhouse:'Greenhouse', greenhouse_eu:'Greenhouse 欧洲', lever:'Lever', lever_eu:'Lever 欧洲', ashby:'Ashby', smartrecruiters:'SmartRecruiters', demo:'演示数据'};
 const emptyState = () => ({applications:[],companies:[],sources:[],jobs:[],notifications:[],today:[],profile:{}});
 let pendingActions=0, pollActive=false, desktopAlerts=false;
-let captureDraft=null, applicationView='list', applicationSort='updated';
+let captureDraft=null, manualJobDraft=null, applicationView='list', applicationSort='updated';
 let companySearch='', sourceSearch='';
 const applicationPageSize=150;
 let applicationLimit=applicationPageSize;
@@ -269,8 +269,16 @@ async function pollDashboard(){
   }catch{ /* The visible workbench remains usable if a background check fails. */ }
   finally{pollActive=false;}
 }
-function updateClock(){
-  qs('#clock').textContent='香港时间 '+new Intl.DateTimeFormat('zh-CN',{timeZone:'Asia/Hong_Kong',month:'long',day:'numeric',weekday:'short',hour:'2-digit',minute:'2-digit',hour12:false}).format(new Date());
+function updateClock(now=new Date()){
+  qs('#clock').textContent='香港时间 '+new Intl.DateTimeFormat('zh-CN',{timeZone:'Asia/Hong_Kong',month:'long',day:'numeric',weekday:'short',hour:'2-digit',minute:'2-digit',hour12:false}).format(now);
+  // Server polling skips unchanged state; the local date can still advance.
+  // Refresh only this read-only card, not forms, focus or other disclosures.
+  const activity=tab==='dashboard'?qs('#dashboard-submission-activity',content):null;
+  if(activity&&activity.dataset.day!==fieldDate(now.toISOString()).slice(0,10)){
+    const next=dashboardSubmissionActivity(now);
+    activity.dataset.day=next.dataset.day;
+    activity.replaceChildren(...Array.from(next.children));
+  }
 }
 // Keep the two dashboard overflow disclosures open across in-page updates.
 function dashboardOverflow(id,title,children){
@@ -287,6 +295,36 @@ function dashboardAssessments(a){
   summary.id='dashboard-assessments-'+a.id;
   return summary;
 }
+// Count recorded submission dates, never inferred from creation/update time.
+function submissionActivity(applications, now=new Date()){
+  const today=fieldDate(now.toISOString()).slice(0,10);
+  const since=days=>new Date(Date.parse(today+'T00:00:00Z')-(days-1)*86400000).toISOString().slice(0,10);
+  const week=since(7), month=since(30);
+  const result={today,week,month,todayCount:0,weekCount:0,monthCount:0,unknown:0,future:0};
+  for(const a of applications){
+    const value=fieldDate(a.submitted_at), day=value.slice(0,10);
+    const valid=/^\d{4}-\d{2}-\d{2}(?: \d{2}:\d{2})?$/.test(value)&&
+      Number.isFinite(Date.parse(day+'T00:00:00Z'))&&new Date(day+'T00:00:00Z').toISOString().slice(0,10)===day;
+    if(!valid||a.date_precision?.submitted_at==='estimated'){
+      if(a.status!=='saved')result.unknown++;
+      continue;
+    }
+    if(day>today){result.future++;continue;}
+    if(day===today)result.todayCount++;
+    if(day>=week)result.weekCount++;
+    if(day>=month)result.monthCount++;
+  }
+  return result;
+}
+function dashboardSubmissionActivity(now=new Date()){
+  const a=submissionActivity(state.applications,now);
+  const range=(start,end)=>start+' 至 '+end;
+  const result=card('近期投递记录（香港日期）',
+    paragraph('仅统计填写了实际投递日期的记录，包括已终止流程；不使用录入或更新日期。','meta'),
+    node('div','stats',[[a.todayCount,'今天 '+a.today],[a.weekCount,'近 7 天 '+range(a.week,a.today)],[a.monthCount,'近 30 天 '+range(a.month,a.today)]].map(([n,label])=>node('div','stat',node('b','',n),node('span','',label)))),
+    paragraph('未填写或需核对实际投递日期：'+a.unknown+' 条（不含待投递）；未来日期：'+a.future+' 条，均不计入以上统计。','meta'));
+  result.id='dashboard-submission-activity';result.dataset.day=a.today;return result;
+}
 function dashboard(){
   const active=state.applications.filter(a=>!['closed','offer','saved'].includes(a.status)).length;
   const unread=[...state.notifications.filter(n=>!n.read),...(state.older_unread_notifications||[])];
@@ -300,13 +338,14 @@ function dashboard(){
     return row([node('strong','',target),shortMeta(a.company,a.title),shortMeta(why||null,deadlineStamp(a),stamp(a,'interview_at','面试'),stamp(a,'follow_up_on','跟进')),dashboardAssessments(a),badge(statusName(a.status),a.status)],calendarLink(a),btn('看记录',()=>goTrack(a),'small'));
   });
   const alertRows=alerts.map(n=>row([node('strong','',n.title||'岗位更新'),n.read?null:' ',n.read?null:badge('新','active'),n.body?paragraph(n.body,'meta'):null,shortMeta(n.created_at?niceDate(n.created_at):'')],link('原始入口',n.url,'btn small'),n.read?null:btn('标为已读',()=>mutate('/api/notifications/read',{id:n.id},'已标为已读。'),'small')));
-  return [head('工作台 / 01','今天先做什么','开招、网测、面试与下一步放在同一个地方。',[btn('+ 记一笔投递',()=>{currentEdit=null;goTrack(null);queueMicrotask(()=>qs('#editor')?.scrollIntoView());},'primary')]),counts,node('div','grid',card('优先处理',paragraph('根据记录里的日期和当前状态安排，等回复的岗位无需反复翻查。','meta'),taskRows.length?list(taskRows.slice(0,8)):empty('暂无需要处理的事项。添加投递记录，或导入一封网测、面试通知。'),todos.length>8?dashboardOverflow('dashboard-more-todos','其余 '+(todos.length-8)+' 条待办',list(taskRows.slice(8))):null),card('岗位提醒',paragraph('首次成功检查只建立基线，以后发现新岗位或重新开放时，会在这里提示。启动本机程序后才会轮询。','meta'),typeof Notification!=='undefined'&&!desktopAlerts?btn('开启桌面提醒（本页）',enableDesktopAlerts,'small'):null,alertRows.length?list(alertRows.slice(0,12)):empty('还没有开招提醒。请先在「公司与岗位」添加招聘来源。'),alertRows.length>12?dashboardOverflow('dashboard-more-alerts','其余 '+(alertRows.length-12)+' 条提醒',list(alertRows.slice(12))):null,unreadCount>unread.length?paragraph('还有 '+(unreadCount-unread.length)+' 条较早未读提醒；标记当前未读后可继续查看。','meta'):null,unreadCount?node('div','actions',btn('全部标为已读',()=>mutate('/api/notifications/read',{},'已标记全部提醒为已读。'),'small')):null)),state.applications.length===0?card('先试用模拟数据',paragraph('不会读取真实邮箱，也不会联系招聘方。'),btn('载入演示记录',()=>mutate('/api/demo',{},'演示记录已加载。'))):null];
+  return [head('工作台 / 01','今天先做什么','开招、网测、面试与下一步放在同一个地方。',[btn('+ 记一笔投递',()=>{currentEdit=null;goTrack(null);queueMicrotask(()=>qs('#editor')?.scrollIntoView());},'primary')]),counts,node('div','grid',card('优先处理',paragraph('根据记录里的日期和当前状态安排，等回复的岗位无需反复翻查。','meta'),taskRows.length?list(taskRows.slice(0,8)):empty('暂无需要处理的事项。添加投递记录，或导入一封网测、面试通知。'),todos.length>8?dashboardOverflow('dashboard-more-todos','其余 '+(todos.length-8)+' 条待办',list(taskRows.slice(8))):null),card('岗位提醒',paragraph('首次成功检查只建立基线，以后发现新岗位或重新开放时，会在这里提示。启动本机程序后才会轮询。','meta'),typeof Notification!=='undefined'&&!desktopAlerts?btn('开启桌面提醒（本页）',enableDesktopAlerts,'small'):null,alertRows.length?list(alertRows.slice(0,12)):empty('还没有开招提醒。请先在「公司与岗位」添加招聘来源。'),alertRows.length>12?dashboardOverflow('dashboard-more-alerts','其余 '+(alertRows.length-12)+' 条提醒',list(alertRows.slice(12))):null,unreadCount>unread.length?paragraph('还有 '+(unreadCount-unread.length)+' 条较早未读提醒；标记当前未读后可继续查看。','meta'):null,unreadCount?node('div','actions',btn('全部标为已读',()=>mutate('/api/notifications/read',{},'已标记全部提醒为已读。'),'small')):null)),state.applications.length?dashboardSubmissionActivity():null,state.applications.length===0?card('先试用模拟数据',paragraph('不会读取真实邮箱，也不会联系招聘方。'),btn('载入演示记录',()=>mutate('/api/demo',{},'演示记录已加载。'))):null];
 }
 function inferHK(loc){return /香港|hong\s*kong|\bHKSAR\b|\bHK\b|Kowloon|九龍|九龙/i.test(loc||'');}
 function mainlandCandidate(loc){
   const s=plain(loc);
   return !!s&&!inferHK(s)&&/中国大陆|中国内地|中国(?!香港|澳門|澳门|台湾|臺灣)|\bChina\b|mainland|北京|深圳|上海|广州|廣州|杭州|成都|武汉|武漢|珠海|南京|苏州|蘇州|西安|天津|重庆|重慶|长沙|長沙|厦门|廈門|合肥|青岛|青島|宁波|寧波|济南|濟南|北上广深|Beijing|Shenzhen|Shanghai|Guangzhou|Hangzhou|Chengdu|Wuhan|Zhuhai|Nanjing|Suzhou|Tianjin|Chongqing/i.test(s)&&!/澳門|澳门|台湾|臺灣|Macao|Macau|Taiwan/i.test(s);
 }
+let sourceHealthFilter='';
 function discovery(){
   const company=state.companies.find(c=>equalId(c.id,companyEdit))||{};
   const source=state.sources.find(s=>equalId(s.id,sourceEdit))||{};
@@ -325,20 +364,33 @@ function discovery(){
   const sourceHolder=node('div');sourceHolder.id='source-results';
   const companyFilter=field('company-filter','search','搜索公司',{kind:'search',value:companySearch,placeholder:'公司名、备注或网址'});
   const sourceFilter=field('source-filter','search','搜索来源',{kind:'search',value:sourceSearch,placeholder:'公司、来源类型或标识'});
+  const healthLabels=[['','全部'],['attention','需核对'],['unchecked','未检查'],['ok','上次未报错']];
+  const sourceHealth=field('source-filter','health','来源检查状态',{kind:'select',value:sourceHealthFilter,options:healthLabels,hint:'仅依据上次本地检查记录；需核对包含警告与错误，不等于岗位关闭。'});
+  const healthOf=s=>s.last_error?'attention':s.last_checked?'ok':'unchecked';
   const renderCompanies=()=>{
     const matches=state.companies.filter(c=>matchesFields(companySearch,[c.name,c.notes,c.website,c.career_url]));
     const companyRows=matches.map(c=>row([node('strong','',c.name),c.notes?paragraph(c.notes,'meta'):null],link('招聘官网',c.career_url,'btn small'),link('公司官网',c.website,'btn small'),btn('编辑',()=>{companyEdit=c.id;render();qs('#company-name')?.focus();},'small')));
     companyHolder.replaceChildren(shortMeta('匹配 '+matches.length+' / '+state.companies.length+' 家公司'),companyRows.length?list(companyRows):empty(state.companies.length?'没有匹配的公司。':'还没有目标公司。'));
   };
   const renderSources=()=>{
-    const matches=state.sources.filter(s=>matchesFields(sourceSearch,[s.company,s.provider,providerLabels[s.provider],s.board]));
+    const candidates=state.sources.filter(s=>matchesFields(sourceSearch,[s.company,s.provider,providerLabels[s.provider],s.board]));
+    const counts=new Map();
+    for(const source of candidates){const status=healthOf(source);counts.set(status,(counts.get(status)||0)+1);}
+    for(const option of qs('select',sourceHealth).children){
+      const label=healthLabels.find(([value])=>value===option.value)?.[1]||'';
+      option.textContent=label+'（'+(option.value?counts.get(option.value)||0:candidates.length)+'）';
+    }
+    const matches=candidates.filter(s=>!sourceHealthFilter||healthOf(s)===sourceHealthFilter);
     const sourceRows=matches.map(s=>row([node('strong','',s.company),' ',badge(providerLabels[s.provider]||s.provider),shortMeta(s.board,s.last_checked?'上次检查 '+niceDate(s.last_checked):'未检查'),s.last_error?paragraph(s.last_error,'meta'):null],btn('检查',()=>mutate('/api/source/check',{id:s.id},r=>checkMessage(r)),'small'),btn('编辑',()=>{sourceEdit=s.id;render();qs('#source-company')?.focus();},'small'),btn('移除',()=>{if(window.confirm('移除该招聘来源？'))return mutate('/api/source/delete',{id:s.id},'已移除来源。',()=>{if(equalId(sourceEdit,s.id))sourceEdit=null;});},'small')));
     sourceHolder.replaceChildren(shortMeta('匹配 '+matches.length+' / '+state.sources.length+' 个来源'),sourceRows.length?list(sourceRows):empty(state.sources.length?'没有匹配的招聘来源。':'添加来源后再点「检查」。'));
   };
   qs('input',companyFilter).addEventListener('input',e=>{companySearch=e.target.value;renderCompanies();});
   qs('input',sourceFilter).addEventListener('input',e=>{sourceSearch=e.target.value;renderSources();});
+  qs('select',sourceHealth).addEventListener('change',e=>{sourceHealthFilter=e.target.value;renderSources();});
   renderCompanies();renderSources();
-  const draft=captureDraft||{};
+  // Manual entries remain in this document only, separately from imported captures.
+  const imported=Boolean(captureDraft);
+  const draft=captureDraft||manualJobDraft||{};
   const manual=form(node('div','fields',
     field('job','company','公司',{value:draft.company,required:true}),
     field('job','title','岗位名称',{value:draft.title,required:true}),
@@ -350,12 +402,19 @@ function discovery(){
     field('job','eligibility','毕业或资格要求',{value:draft.eligibility,placeholder:'例如：2027 届／硕士在读'}),
     field('job','start','到岗条件',{value:draft.start,placeholder:'例如：12 月起，每周 3 天'}),
     field('job','url','职位原始网址',{kind:'url',value:draft.url,placeholder:'https://…',maxLength:2200,full:true})),
-    f=>mutate('/api/job',actualData(f),'岗位已录入。',()=>{captureDraft=null;}),'录入岗位',captureDraft?[btn('放弃草稿',()=>{
+    f=>mutate('/api/job',actualData(f),'岗位已录入。',()=>{if(imported)captureDraft=null;else manualJobDraft=null;}),'录入岗位',imported?[btn('放弃草稿',()=>{
       if(window.confirm('放弃这个尚未保存的岗位草稿？')){captureDraft=null;render();qs('#manual-job summary')?.focus();}
-    })]:[]);
-  if(captureDraft)manual.addEventListener('input',()=>{captureDraft=actualData(manual);});
-  const manualDetails=details('手动录入岗位',captureDraft?node('div','notice warn','扩展导入的草稿尚未保存，请核对公司、岗位、截止日期与网页地址。'):null,paragraph('BOSS、企业自建官网等未接入的来源，可以粘贴分享链接，也可由扩展提取公开职位信息。','meta'),manual);
-  manualDetails.id='manual-job';manualDetails.open=Boolean(captureDraft);
+    })]:[btn('清空手动草稿',()=>{
+      if(!manualJobDraft||window.confirm('清空这个尚未保存的手动岗位草稿？')){
+        manualJobDraft=null;render();qs('#manual-job summary')?.focus();
+      }
+    })]);
+  manual.addEventListener('input',()=>{
+    if(imported)captureDraft=actualData(manual);
+    else manualJobDraft=Object.fromEntries([...new FormData(manual)].filter(([,v])=>typeof v==='string'));
+  });
+  const manualDetails=details('手动录入岗位',imported?node('div','notice warn','扩展导入的草稿尚未保存，请核对公司、岗位、截止日期与网页地址。'):null,paragraph('BOSS、企业自建官网等未接入的来源，可以粘贴分享链接，也可由扩展提取公开职位信息。','meta'),!imported?paragraph('手动录入草稿仅暂留当前浏览器文档；工作台内切换页面或更新列表不会清除，整页刷新或关闭后不会保留。','meta'):null,manual);
+  manualDetails.id='manual-job';manualDetails.open=Boolean(captureDraft||manualJobDraft);
   const routeField=field('job-filter','route','筛选范围',{kind:'select',value:jobRoute,options:[['','全部范围'],['hk','香港实习'],['cn','内地校招'],['intern','所有地区实习'],['graduate','所有地区校招']]});
   qs('select',routeField).addEventListener('change',e=>{jobRoute=e.target.value;resetJobLimits();renderJobs(jobHolder);});
   const searchField=field('job-filter','search','搜索岗位',{kind:'search',value:jobSearch,placeholder:'输入公司、岗位或地点'});
@@ -379,7 +438,7 @@ function discovery(){
   resetFilters.title='清空关键词、范围和台账关联，恢复只看开放岗位；保留排序与录入草稿';
   const jobHolder=node('div');jobHolder.id='job-results';renderJobs(jobHolder);
   return [head('工作台 / 02','公司与岗位','收藏招聘入口，监测公开职位，把值得投的岗位放进台账。',[btn('检查全部招聘源',()=>mutate('/api/source/check',{},r=>checkMessage(r)),'primary')]),
-    node('div','grid equal stack',card('目标公司',paragraph('添加公司官网和校招入口。','meta'),companyForm,companyFilter,companyHolder),card('招聘来源',paragraph('仅检查公开招聘接口，不登录、不绕过站点限制。','meta'),sourceForm,sourceFilter,sourceHolder)),
+    node('div','grid equal stack',card('目标公司',paragraph('添加公司官网和校招入口。','meta'),companyForm,companyFilter,companyHolder),card('招聘来源',paragraph('仅检查公开招聘接口，不登录、不绕过站点限制。','meta'),sourceForm,node('div','inline',sourceFilter,sourceHealth),sourceHolder)),
     card('可投岗位',paragraph('公开招聘接口不一定提供毕业或到岗条件；职位详情和资格以原始入口为准。','meta'),node('div','inline',routeField,searchField,linkField,sortField,node('label','check',only,'只看开放岗位'),resetFilters),jobHolder,manualDetails)];
 }
 function checkMessage(r){
@@ -516,7 +575,7 @@ function tracking(){
   const facetGroup=node('div','actions',facets.map(f=>f.button));
   facetGroup.setAttribute('role','group');
   facetGroup.setAttribute('aria-label','按状态快速筛选');
-  const renderResults=()=>{
+  const renderResults=(revealFrom=null)=>{
     const candidates=applicationCandidates();
     const counts=new Map();
     for(const a of candidates)counts.set(a.status,(counts.get(a.status)||0)+1);
@@ -524,7 +583,7 @@ function tracking(){
       button.textContent=label+' '+(status?counts.get(status)||0:candidates.length);
       button.setAttribute('aria-pressed',String(status===statusFilter));
     }
-    renderApplications(holder,null,candidates);
+    renderApplications(holder,revealFrom,candidates,renderResults);
   };
   const switches=['list','board'].map(view=>{
     const b=btn(view==='list'?'列表':'看板',()=>{
@@ -622,7 +681,7 @@ function submissionStamp(a){return stamp(a,'submitted_at','投递')||'投递时�
 function applicationCandidates(){
   return state.applications.filter(a=>!applicationTypeFilter||a.career_type===applicationTypeFilter).filter(recordSearch(search,true));
 }
-function renderApplications(target,revealFrom=null,candidates=applicationCandidates()){
+function renderApplications(target,revealFrom,candidates,renderResults){
   const rows=sortApplications(candidates.filter(a=>!statusFilter||a.status===statusFilter));
   const visible=rows.slice(0,applicationLimit);
   target.replaceChildren(shortMeta('匹配 '+rows.length+' 条记录'+(visible.length<rows.length?' · 已显示 '+visible.length+' 条':'')));
@@ -638,7 +697,7 @@ function renderApplications(target,revealFrom=null,candidates=applicationCandida
     if(filteredCalendar)filteredCalendar.title='仅包含匹配投递的现有日程；重复导入可能产生重复日程';
     target.append(node('div','actions',exportLink,filteredCalendar,paragraph('包含全部匹配记录，不限当前显示数量；显示排序不改变导出顺序。'+(calendarCount?' 筛选日程仅包含匹配投递中可导出的日程（含过去日期），不自动同步。':''),'subtle')));
   }
-  if(applicationView==='board')target.append(applicationBoard(visible,target,rows));
+  if(applicationView==='board')target.append(applicationBoard(visible,rows,renderResults));
   else target.append(list(visible.map(a=>{const item=row([node('strong','',a.title),' ',badge(statusName(a.status),a.status),
     shortMeta(a.company,a.location,a.requisition?'编号 '+a.requisition:null,a.resume_label?'简历 '+a.resume_label:null),
     a.assessment_tasks?.length?details('各测评状态',list(a.assessment_tasks.map(t=>paragraph(t.id+'：'+(t.completed?'已完成，等待结果':'待完成')+(t.deadline?' · '+t.deadline+' · '+(t.precision==='estimated'?'估算':'原记录时间'):''),'meta')))):null,
@@ -648,7 +707,7 @@ function renderApplications(target,revealFrom=null,candidates=applicationCandida
   if(visible.length<rows.length){
     const more=btn('显示更多投递',()=>{
       applicationLimit+=applicationPageSize;
-      renderApplications(target,visible.length);
+      renderResults(visible.length);
     },'small');
     more.id='application-more';
     target.append(node('div','actions',more));
@@ -664,7 +723,7 @@ function renderApplications(target,revealFrom=null,candidates=applicationCandida
 function editApplicationButton(a){
   return btn('查看／修改',()=>{currentEdit=a.id;render();qs('#editor')?.scrollIntoView();qs('#app-company')?.focus({preventScroll:true});},'small');
 }
-function applicationBoard(applications,target,matchingApplications){
+function applicationBoard(applications,matchingApplications,renderResults){
   const groups=Object.entries(statusLabels).filter(([k])=>!statusFilter||statusFilter===k);
   const totals=new Map();
   for(const a of matchingApplications)totals.set(a.status,(totals.get(a.status)||0)+1);
@@ -692,7 +751,7 @@ function applicationBoard(applications,target,matchingApplications){
             if(updated&&reply?.value===fieldDate(a.interview_reply_by))reply.value=fieldDate(updated.interview_reply_by);
             qs('#editor-calendar')?.replaceChildren(...calendarContents(updated||{...a,status:next}));
           }
-          renderApplications(target);
+          renderResults();
           (qs('#board-'+a.id+'-status')||qs('#app-filter-status'))?.focus({preventScroll:true});
         }
         announce('已将「'+a.title+'」更新为'+statusName(next)+'。');

@@ -74,6 +74,42 @@ const text=()=>byid('content').textContent;
 const submit=async(field)=>{const e=byid(field);const form=nodes(root).find(x=>x.tagName==='form'&&nodes(x).includes(e));assert(form,'form for '+field);form.handlers.submit({preventDefault(){}});for(let i=0;i<100;i++){if(!run('pendingActions'))return;await new Promise(r=>setTimeout(r,15));}throw Error('form timeout');};
 async function main(){
   await run('refresh()');assert(text().includes('今天先做什么'));
+  // Hong Kong midnight and inclusive seven/thirty-day boundaries; explicit dates only.
+  const syntheticActivity=[
+    {status:'closed',submitted_at:'2026-12-09T16:00:00Z'},
+    {status:'waiting',submitted_at:'2026-12-09T15:59:00Z'},
+    {status:'interview',submitted_at:'2026-12-04'},
+    {status:'closed',submitted_at:'2026-12-03'},
+    {status:'offer',submitted_at:'2026-11-11'},
+    {status:'closed',submitted_at:'2026-11-10'},
+    {status:'waiting',submitted_at:'2026-12-11'},
+    {status:'waiting',submitted_at:'2026-02-30'},
+    {status:'waiting',submitted_at:'2026-12-10',date_precision:{submitted_at:'estimated'}},
+    {status:'submitted',updated_at:'2026-12-10'},
+    {status:'saved',created_at:'2026-12-10'}
+  ];
+  const activity=run(`submissionActivity(${JSON.stringify(syntheticActivity)},new Date('2026-12-09T16:05:00Z'))`);
+  assert.deepEqual(JSON.parse(JSON.stringify(activity)),{today:'2026-12-10',week:'2026-12-04',month:'2026-11-11',todayCount:1,weekCount:3,monthCount:5,unknown:3,future:1});
+  const beforeActivity=await run("request('/api/state')");
+  run(`state.applications=${JSON.stringify(syntheticActivity)};render()`);
+  assert(byid('dashboard-submission-activity').textContent.includes('近期投递记录（香港日期）'));
+  assert(byid('dashboard-submission-activity').textContent.includes('近 7 天'));
+  // The page may remain open across Hong Kong midnight even when the
+  // server state has not changed. Only the activity card should refresh.
+  const existingCard=byid('dashboard-submission-activity');
+  updateClockBeforeAfter();
+  function updateClockBeforeAfter(){
+    run("updateClock(new Date('2026-12-09T15:59:00Z'))");
+    assert(existingCard.textContent.includes('今天 2026-12-09'));
+    run("updateClock(new Date('2026-12-09T16:00:00Z'))");
+    assert(existingCard.textContent.includes('今天 2026-12-10'));
+    assert.equal(byid('dashboard-submission-activity'),existingCard);
+    assert(nodes(existingCard).some(e=>e.className==='stat'&&e.textContent==='1今天 2026-12-10'));
+  }
+
+  assert.deepEqual((await run("request('/api/state')")).applications,beforeActivity.applications);
+  await run('refresh()');
+
   run(`state.notifications=Array.from({length:250},(_,i)=>({id:300-i,title:'Fictional Recent '+i,read:1}));state.older_unread_notifications=Array.from({length:13},(_,i)=>({id:50-i,title:'Fictional Older '+i,read:0}));state.unread_notification_count=13;render()`);
   const reminderCard=nodes(root).find(e=>e.tagName==='section'&&e.textContent.includes('岗位提醒'));
   assert(reminderCard);
@@ -245,8 +281,14 @@ async function main(){
   select.value='waiting';select.handlers.change();
   assert(!button.disabled,'quick save enabled after selecting different status');
   assert.equal((await run("request('/api/state')")).applications.find(a=>a.id===current.id).status,'interview');
+  const priorInterviewCount=Number(byid('app-facet-interview').textContent.split(' ').at(-1));
+  const priorWaitingCount=Number(byid('app-facet-waiting').textContent.split(' ').at(-1));
   await button.handlers.click();
   assert.equal((await run("request('/api/state')")).applications.find(a=>a.id===current.id).status,'waiting');
+  assert.equal(Number(byid('app-facet-interview').textContent.split(' ').at(-1)),priorInterviewCount-1);
+  assert.equal(Number(byid('app-facet-waiting').textContent.split(' ').at(-1)),priorWaitingCount+1);
+  assert.equal(byid('app-title').value,'Unsaved fixture draft');
+  assert.equal(document.activeElement,byid('board-'+current.id+'-status'));
   assert(!nodes(root).find(n=>n.tagName==='a'&&n.href?.endsWith('/api/calendar?id='+current.id)),'waiting has no active calendar item');
   await click('列表');
   const history=await run("request('/api/history?id='+currentEdit)");
@@ -787,6 +829,26 @@ async function main(){
   await facet('submitted').handlers.click();
   assert.deepEqual((await run("request('/api/state')")).applications,ledgerBeforeFacet);
   assert.equal(byid('app-filter-sort').value,'updated');
+  await facet('waiting').handlers.click();
+  const otherStatusId=ledgerBeforeFacet.find(a=>a.company==='Sort Fixture'&&a.title==='Other status').id;
+  const changeBoardStatus=async next=>{
+    const select=byid('board-'+otherStatusId+'-status');
+    const item=nodes(byid('application-results')).find(n=>n.className==='board-item'&&nodes(n).includes(select));
+    select.value=next;select.handlers.change();
+    await nodes(item).find(n=>n.tagName==='button'&&n.textContent==='保存状态').handlers.click();
+  };
+  await changeBoardStatus('interview');
+  assert.equal(facet('waiting').textContent,'待反馈 0');
+  assert.equal(facet('interview').textContent,'面试 1');
+  assert.equal(facet('waiting').attrs['aria-pressed'],'true');
+  assert.equal(sortedTitles().length,0);
+  assert.equal(document.activeElement,byid('app-filter-status'));
+  assert.equal(byid('app-title').value,'Unsaved synthetic draft');
+  await facet('interview').handlers.click();
+  await changeBoardStatus('waiting');
+  assert.equal(facet('waiting').textContent,'待反馈 1');
+  assert.equal(facet('interview').textContent,'面试 0');
+  await facet('submitted').handlers.click();
   const typeFilter=byid('app-filter-career_type');
   const setType=value=>{typeFilter.value=value;typeFilter.handlers.change({target:typeFilter});};
   setType('intern');assert.deepEqual(sortedTitles(),['Morning','Evening','Old']);
@@ -940,6 +1002,36 @@ async function main(){
   const stored=await run("request('/api/state')");
   assert(stored.companies.some(c=>c.name==='Fictional Harbor Labs'));
   assert(stored.sources.some(c=>c.board==='harborfixture'));
+  // Reproduce source triage with simulated last-check metadata, never contacting real boards.
+  run(`state.sources=state.sources.map(s=>s.board==='harborfixture'?{...s,last_checked:'2026-12-10T09:00+08:00',last_error:'模拟部分返回，须核对'}:s.board==='summitfixture'?{...s,last_checked:'2026-12-10T09:00+08:00',last_error:''}:s);sourceSearch='Fictional Labs';render()`);
+  const sourceHealth=byid('source-filter-health');
+  const chooseHealth=value=>{sourceHealth.value=value;sourceHealth.handlers.change({target:sourceHealth});};
+  byid('source-company').value='Unsaved source draft';
+  const healthLabels=()=>nodes(sourceHealth).filter(n=>n.tagName==='option').map(n=>n.textContent);
+  assert(healthLabels().includes('需核对（1）'));
+  assert(healthLabels().includes('上次未报错（1）'));
+  chooseHealth('attention');
+  assert(byid('source-results').textContent.includes('Fictional Harbor Labs'));
+  assert(!byid('source-results').textContent.includes('Fictional Summit Labs'));
+  assert(byid('source-results').textContent.includes('模拟部分返回，须核对'));
+  assert.equal(byid('source-company').value,'Unsaved source draft');
+  chooseHealth('ok');
+  assert(byid('source-results').textContent.includes('Fictional Summit Labs'));
+  assert(!byid('source-results').textContent.includes('Fictional Harbor Labs'));
+  chooseHealth('unchecked');
+  assert(!byid('source-results').textContent.includes('Fictional Harbor Labs'));
+  assert(!byid('source-results').textContent.includes('Fictional Summit Labs'));
+  chooseHealth('attention');
+  await run('refresh()');
+  assert.equal(byid('source-filter-health').value,'attention');
+  assert.deepEqual((await run("request('/api/state')")).sources,stored.sources);
+  const freshSourceSearch=byid('source-filter-search');
+  freshSourceSearch.value='Fictional Labs';freshSourceSearch.handlers.input({target:freshSourceSearch});
+  const currentHealth=byid('source-filter-health');currentHealth.value='unchecked';currentHealth.handlers.change({target:currentHealth});
+  assert(byid('source-results').textContent.includes('Fictional Harbor Labs'));
+  assert(byid('source-results').textContent.includes('Fictional Summit Labs'));
+  currentHealth.value='';currentHealth.handlers.change({target:currentHealth});
+
   searchJobs('Discovery Pagination');
   const paginationRoute=byid('job-filter-route');paginationRoute.value='hk';paginationRoute.handlers.change({target:paginationRoute});
   const jobResults=()=>byid('job-results');
@@ -1123,6 +1215,48 @@ try{
   run=init({hash:'#discovery'});await run('refresh()');
   assert.equal(byid('job-filter-linked').value,'');
 
+  // An unrelated refresh/tab switch should not discard manually entered job fields.
+  const fillManual=(key,value)=>{
+    const input=byid('job-'+key);
+    input.value=value;
+    const form=nodes(byid('manual-job')).find(n=>n.tagName==='form');
+    form.handlers.input?.({target:input});
+  };
+  const beforeManual=await run("request('/api/state')");
+  byid('manual-job').open=true;
+  fillManual('company','Fictional draft company');
+  fillManual('title','Unsubmitted role');
+  fillManual('description','  First line\nSecond line  ');
+  fillManual('career_type','intern');
+  run("setTab('dashboard');setTab('discovery')");
+  assert.equal(byid('job-company').value,'Fictional draft company');
+  assert.equal(byid('job-title').value,'Unsubmitted role');
+  assert.equal(byid('job-description').value,'  First line\nSecond line  ');
+  assert.equal(byid('job-career_type').value,'intern');
+  assert(byid('manual-job').open);
+  await run('refresh()');
+  assert.equal(byid('job-title').value,'Unsubmitted role');
+  assert.deepEqual((await run("request('/api/state')")).jobs,beforeManual.jobs);
+  // New imported capture remains separate from the unsubmitted manual draft.
+  const capture={company:'Fictional Captured',title:'Imported role',career_type:'intern',url:'https://example.invalid/draft/import'};
+  run(`location.hash='#discovery?capture='+encodeURIComponent(${JSON.stringify(JSON.stringify(capture))});window.handlers.hashchange()`);
+  assert.equal(byid('job-title').value,'Imported role');
+  await click('放弃草稿');
+  assert.equal(byid('job-title').value,'Unsubmitted role');
+  await click('清空手动草稿');
+  assert.equal(byid('job-company').value,'');
+  assert.equal(byid('job-title').value,'');
+  assert.deepEqual((await run("request('/api/state')")).jobs,beforeManual.jobs);
+  fillManual('company','Fictional Manual Save');fillManual('title','Saved role');
+  await submit('job-company');
+  assert.equal(byid('job-title').value,'Saved role','invalid missing URL leaves draft intact');
+  assert(byid('errors').textContent.includes('HTTPS'));
+  await run('refresh()');
+  assert.equal(byid('job-title').value,'Saved role');
+  fillManual('url','https://example.invalid/draft/manual-save');
+  await submit('job-company');
+  assert.equal(byid('job-title').value,'');
+  assert.equal((await run("request('/api/state')")).jobs.filter(j=>j.company==='Fictional Manual Save').length,1);
   const stateAfterReload=await run("request('/api/state')");
   assert.equal(stateAfterReload.applications.filter(a=>a.company==='Fictional Reload').length,1);
   const otherTab=makeTabStorage();
