@@ -94,6 +94,19 @@ async function main(){
   run(`state.applications=${JSON.stringify(syntheticActivity)};render()`);
   assert(byid('dashboard-submission-activity').textContent.includes('近期投递记录（香港日期）'));
   assert(byid('dashboard-submission-activity').textContent.includes('近 7 天'));
+  // The page may remain open across Hong Kong midnight even when the
+  // server state has not changed. Only the activity card should refresh.
+  const existingCard=byid('dashboard-submission-activity');
+  updateClockBeforeAfter();
+  function updateClockBeforeAfter(){
+    run("updateClock(new Date('2026-12-09T15:59:00Z'))");
+    assert(existingCard.textContent.includes('今天 2026-12-09'));
+    run("updateClock(new Date('2026-12-09T16:00:00Z'))");
+    assert(existingCard.textContent.includes('今天 2026-12-10'));
+    assert.equal(byid('dashboard-submission-activity'),existingCard);
+    assert(nodes(existingCard).some(e=>e.className==='stat'&&e.textContent==='1今天 2026-12-10'));
+  }
+
   assert.deepEqual((await run("request('/api/state')")).applications,beforeActivity.applications);
   await run('refresh()');
 

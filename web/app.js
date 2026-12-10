@@ -269,8 +269,16 @@ async function pollDashboard(){
   }catch{ /* The visible workbench remains usable if a background check fails. */ }
   finally{pollActive=false;}
 }
-function updateClock(){
-  qs('#clock').textContent='香港时间 '+new Intl.DateTimeFormat('zh-CN',{timeZone:'Asia/Hong_Kong',month:'long',day:'numeric',weekday:'short',hour:'2-digit',minute:'2-digit',hour12:false}).format(new Date());
+function updateClock(now=new Date()){
+  qs('#clock').textContent='香港时间 '+new Intl.DateTimeFormat('zh-CN',{timeZone:'Asia/Hong_Kong',month:'long',day:'numeric',weekday:'short',hour:'2-digit',minute:'2-digit',hour12:false}).format(now);
+  // Server polling skips unchanged state; the local date can still advance.
+  // Refresh only this read-only card, not forms, focus or other disclosures.
+  const activity=tab==='dashboard'?qs('#dashboard-submission-activity',content):null;
+  if(activity&&activity.dataset.day!==fieldDate(now.toISOString()).slice(0,10)){
+    const next=dashboardSubmissionActivity(now);
+    activity.dataset.day=next.dataset.day;
+    activity.replaceChildren(...Array.from(next.children));
+  }
 }
 // Keep the two dashboard overflow disclosures open across in-page updates.
 function dashboardOverflow(id,title,children){
@@ -308,14 +316,14 @@ function submissionActivity(applications, now=new Date()){
   }
   return result;
 }
-function dashboardSubmissionActivity(){
-  const a=submissionActivity(state.applications);
+function dashboardSubmissionActivity(now=new Date()){
+  const a=submissionActivity(state.applications,now);
   const range=(start,end)=>start+' 至 '+end;
   const result=card('近期投递记录（香港日期）',
     paragraph('仅统计填写了实际投递日期的记录，包括已终止流程；不使用录入或更新日期。','meta'),
     node('div','stats',[[a.todayCount,'今天 '+a.today],[a.weekCount,'近 7 天 '+range(a.week,a.today)],[a.monthCount,'近 30 天 '+range(a.month,a.today)]].map(([n,label])=>node('div','stat',node('b','',n),node('span','',label)))),
     paragraph('未填写或需核对实际投递日期：'+a.unknown+' 条（不含待投递）；未来日期：'+a.future+' 条，均不计入以上统计。','meta'));
-  result.id='dashboard-submission-activity';return result;
+  result.id='dashboard-submission-activity';result.dataset.day=a.today;return result;
 }
 function dashboard(){
   const active=state.applications.filter(a=>!['closed','offer','saved'].includes(a.status)).length;
