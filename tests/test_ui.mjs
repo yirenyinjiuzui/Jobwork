@@ -1091,6 +1091,48 @@ try{
   run=init({hash:'#discovery'});await run('refresh()');
   assert.equal(byid('job-filter-linked').value,'');
 
+  // An unrelated refresh/tab switch should not discard manually entered job fields.
+  const fillManual=(key,value)=>{
+    const input=byid('job-'+key);
+    input.value=value;
+    const form=nodes(byid('manual-job')).find(n=>n.tagName==='form');
+    form.handlers.input?.({target:input});
+  };
+  const beforeManual=await run("request('/api/state')");
+  byid('manual-job').open=true;
+  fillManual('company','Fictional draft company');
+  fillManual('title','Unsubmitted role');
+  fillManual('description','  First line\nSecond line  ');
+  fillManual('career_type','intern');
+  run("setTab('dashboard');setTab('discovery')");
+  assert.equal(byid('job-company').value,'Fictional draft company');
+  assert.equal(byid('job-title').value,'Unsubmitted role');
+  assert.equal(byid('job-description').value,'  First line\nSecond line  ');
+  assert.equal(byid('job-career_type').value,'intern');
+  assert(byid('manual-job').open);
+  await run('refresh()');
+  assert.equal(byid('job-title').value,'Unsubmitted role');
+  assert.deepEqual((await run("request('/api/state')")).jobs,beforeManual.jobs);
+  // New imported capture remains separate from the unsubmitted manual draft.
+  const capture={company:'Fictional Captured',title:'Imported role',career_type:'intern',url:'https://example.invalid/draft/import'};
+  run(`location.hash='#discovery?capture='+encodeURIComponent(${JSON.stringify(JSON.stringify(capture))});window.handlers.hashchange()`);
+  assert.equal(byid('job-title').value,'Imported role');
+  await click('放弃草稿');
+  assert.equal(byid('job-title').value,'Unsubmitted role');
+  await click('清空手动草稿');
+  assert.equal(byid('job-company').value,'');
+  assert.equal(byid('job-title').value,'');
+  assert.deepEqual((await run("request('/api/state')")).jobs,beforeManual.jobs);
+  fillManual('company','Fictional Manual Save');fillManual('title','Saved role');
+  await submit('job-company');
+  assert.equal(byid('job-title').value,'Saved role','invalid missing URL leaves draft intact');
+  assert(byid('errors').textContent.includes('HTTPS'));
+  await run('refresh()');
+  assert.equal(byid('job-title').value,'Saved role');
+  fillManual('url','https://example.invalid/draft/manual-save');
+  await submit('job-company');
+  assert.equal(byid('job-title').value,'');
+  assert.equal((await run("request('/api/state')")).jobs.filter(j=>j.company==='Fictional Manual Save').length,1);
   const stateAfterReload=await run("request('/api/state')");
   assert.equal(stateAfterReload.applications.filter(a=>a.company==='Fictional Reload').length,1);
   const otherTab=makeTabStorage();
