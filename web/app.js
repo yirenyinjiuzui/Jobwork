@@ -269,8 +269,16 @@ async function pollDashboard(){
   }catch{ /* The visible workbench remains usable if a background check fails. */ }
   finally{pollActive=false;}
 }
-function updateClock(){
-  qs('#clock').textContent='香港时间 '+new Intl.DateTimeFormat('zh-CN',{timeZone:'Asia/Hong_Kong',month:'long',day:'numeric',weekday:'short',hour:'2-digit',minute:'2-digit',hour12:false}).format(new Date());
+function updateClock(now=new Date()){
+  qs('#clock').textContent='香港时间 '+new Intl.DateTimeFormat('zh-CN',{timeZone:'Asia/Hong_Kong',month:'long',day:'numeric',weekday:'short',hour:'2-digit',minute:'2-digit',hour12:false}).format(now);
+  // Server polling skips unchanged state; the local date can still advance.
+  // Refresh only this read-only card, not forms, focus or other disclosures.
+  const activity=tab==='dashboard'?qs('#dashboard-submission-activity',content):null;
+  if(activity&&activity.dataset.day!==fieldDate(now.toISOString()).slice(0,10)){
+    const next=dashboardSubmissionActivity(now);
+    activity.dataset.day=next.dataset.day;
+    activity.replaceChildren(...Array.from(next.children));
+  }
 }
 // Keep the two dashboard overflow disclosures open across in-page updates.
 function dashboardOverflow(id,title,children){
@@ -287,6 +295,36 @@ function dashboardAssessments(a){
   summary.id='dashboard-assessments-'+a.id;
   return summary;
 }
+// Count recorded submission dates, never inferred from creation/update time.
+function submissionActivity(applications, now=new Date()){
+  const today=fieldDate(now.toISOString()).slice(0,10);
+  const since=days=>new Date(Date.parse(today+'T00:00:00Z')-(days-1)*86400000).toISOString().slice(0,10);
+  const week=since(7), month=since(30);
+  const result={today,week,month,todayCount:0,weekCount:0,monthCount:0,unknown:0,future:0};
+  for(const a of applications){
+    const value=fieldDate(a.submitted_at), day=value.slice(0,10);
+    const valid=/^\d{4}-\d{2}-\d{2}(?: \d{2}:\d{2})?$/.test(value)&&
+      Number.isFinite(Date.parse(day+'T00:00:00Z'))&&new Date(day+'T00:00:00Z').toISOString().slice(0,10)===day;
+    if(!valid||a.date_precision?.submitted_at==='estimated'){
+      if(a.status!=='saved')result.unknown++;
+      continue;
+    }
+    if(day>today){result.future++;continue;}
+    if(day===today)result.todayCount++;
+    if(day>=week)result.weekCount++;
+    if(day>=month)result.monthCount++;
+  }
+  return result;
+}
+function dashboardSubmissionActivity(now=new Date()){
+  const a=submissionActivity(state.applications,now);
+  const range=(start,end)=>start+' 至 '+end;
+  const result=card('近期投递记录（香港日期）',
+    paragraph('仅统计填写了实际投递日期的记录，包括已终止流程；不使用录入或更新日期。','meta'),
+    node('div','stats',[[a.todayCount,'今天 '+a.today],[a.weekCount,'近 7 天 '+range(a.week,a.today)],[a.monthCount,'近 30 天 '+range(a.month,a.today)]].map(([n,label])=>node('div','stat',node('b','',n),node('span','',label)))),
+    paragraph('未填写或需核对实际投递日期：'+a.unknown+' 条（不含待投递）；未来日期：'+a.future+' 条，均不计入以上统计。','meta'));
+  result.id='dashboard-submission-activity';result.dataset.day=a.today;return result;
+}
 function dashboard(){
   const active=state.applications.filter(a=>!['closed','offer','saved'].includes(a.status)).length;
   const unread=[...state.notifications.filter(n=>!n.read),...(state.older_unread_notifications||[])];
@@ -300,7 +338,7 @@ function dashboard(){
     return row([node('strong','',target),shortMeta(a.company,a.title),shortMeta(why||null,deadlineStamp(a),stamp(a,'interview_at','面试'),stamp(a,'follow_up_on','跟进')),dashboardAssessments(a),badge(statusName(a.status),a.status)],calendarLink(a),btn('看记录',()=>goTrack(a),'small'));
   });
   const alertRows=alerts.map(n=>row([node('strong','',n.title||'岗位更新'),n.read?null:' ',n.read?null:badge('新','active'),n.body?paragraph(n.body,'meta'):null,shortMeta(n.created_at?niceDate(n.created_at):'')],link('原始入口',n.url,'btn small'),n.read?null:btn('标为已读',()=>mutate('/api/notifications/read',{id:n.id},'已标为已读。'),'small')));
-  return [head('工作台 / 01','今天先做什么','开招、网测、面试与下一步放在同一个地方。',[btn('+ 记一笔投递',()=>{currentEdit=null;goTrack(null);queueMicrotask(()=>qs('#editor')?.scrollIntoView());},'primary')]),counts,node('div','grid',card('优先处理',paragraph('根据记录里的日期和当前状态安排，等回复的岗位无需反复翻查。','meta'),taskRows.length?list(taskRows.slice(0,8)):empty('暂无需要处理的事项。添加投递记录，或导入一封网测、面试通知。'),todos.length>8?dashboardOverflow('dashboard-more-todos','其余 '+(todos.length-8)+' 条待办',list(taskRows.slice(8))):null),card('岗位提醒',paragraph('首次成功检查只建立基线，以后发现新岗位或重新开放时，会在这里提示。启动本机程序后才会轮询。','meta'),typeof Notification!=='undefined'&&!desktopAlerts?btn('开启桌面提醒（本页）',enableDesktopAlerts,'small'):null,alertRows.length?list(alertRows.slice(0,12)):empty('还没有开招提醒。请先在「公司与岗位」添加招聘来源。'),alertRows.length>12?dashboardOverflow('dashboard-more-alerts','其余 '+(alertRows.length-12)+' 条提醒',list(alertRows.slice(12))):null,unreadCount>unread.length?paragraph('还有 '+(unreadCount-unread.length)+' 条较早未读提醒；标记当前未读后可继续查看。','meta'):null,unreadCount?node('div','actions',btn('全部标为已读',()=>mutate('/api/notifications/read',{},'已标记全部提醒为已读。'),'small')):null)),state.applications.length===0?card('先试用模拟数据',paragraph('不会读取真实邮箱，也不会联系招聘方。'),btn('载入演示记录',()=>mutate('/api/demo',{},'演示记录已加载。'))):null];
+  return [head('工作台 / 01','今天先做什么','开招、网测、面试与下一步放在同一个地方。',[btn('+ 记一笔投递',()=>{currentEdit=null;goTrack(null);queueMicrotask(()=>qs('#editor')?.scrollIntoView());},'primary')]),counts,node('div','grid',card('优先处理',paragraph('根据记录里的日期和当前状态安排，等回复的岗位无需反复翻查。','meta'),taskRows.length?list(taskRows.slice(0,8)):empty('暂无需要处理的事项。添加投递记录，或导入一封网测、面试通知。'),todos.length>8?dashboardOverflow('dashboard-more-todos','其余 '+(todos.length-8)+' 条待办',list(taskRows.slice(8))):null),card('岗位提醒',paragraph('首次成功检查只建立基线，以后发现新岗位或重新开放时，会在这里提示。启动本机程序后才会轮询。','meta'),typeof Notification!=='undefined'&&!desktopAlerts?btn('开启桌面提醒（本页）',enableDesktopAlerts,'small'):null,alertRows.length?list(alertRows.slice(0,12)):empty('还没有开招提醒。请先在「公司与岗位」添加招聘来源。'),alertRows.length>12?dashboardOverflow('dashboard-more-alerts','其余 '+(alertRows.length-12)+' 条提醒',list(alertRows.slice(12))):null,unreadCount>unread.length?paragraph('还有 '+(unreadCount-unread.length)+' 条较早未读提醒；标记当前未读后可继续查看。','meta'):null,unreadCount?node('div','actions',btn('全部标为已读',()=>mutate('/api/notifications/read',{},'已标记全部提醒为已读。'),'small')):null)),state.applications.length?dashboardSubmissionActivity():null,state.applications.length===0?card('先试用模拟数据',paragraph('不会读取真实邮箱，也不会联系招聘方。'),btn('载入演示记录',()=>mutate('/api/demo',{},'演示记录已加载。'))):null];
 }
 function inferHK(loc){return /香港|hong\s*kong|\bHKSAR\b|\bHK\b|Kowloon|九龍|九龙/i.test(loc||'');}
 function mainlandCandidate(loc){
