@@ -584,6 +584,16 @@ class Store:
         with self.connect() as db:
             return self.rows(db,'SELECT * FROM history WHERE application_id=? ORDER BY created_at DESC,id DESC',(int(id),))
 
+    def recent_history(self):
+        # A bounded index of confirmed notice imports, not a complete status
+        # audit. Do not return raw notice notes, links or fingerprints.
+        with self.connect() as db:
+            rows=self.rows(db, """SELECT h.id,h.application_id,h.created_at,h.received_at,
+                h.status,h.applied,h.sent_precision,a.company,a.title,a.requisition
+                FROM history h JOIN applications a ON a.id=h.application_id
+                ORDER BY h.created_at DESC,h.id DESC LIMIT 51""")
+            return {'events':rows[:50],'has_more':len(rows)>50}
+
     def import_notice(self, notice, id=None, create=False, overrides=None):
         from tracker import apply_notice, match_application, application_chronology, _utc
         import assessment_tasks as tasks_api
