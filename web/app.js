@@ -346,20 +346,53 @@ function mainlandCandidate(loc){
   return !!s&&!inferHK(s)&&/中国大陆|中国内地|中国(?!香港|澳門|澳门|台湾|臺灣)|\bChina\b|mainland|北京|深圳|上海|广州|廣州|杭州|成都|武汉|武漢|珠海|南京|苏州|蘇州|西安|天津|重庆|重慶|长沙|長沙|厦门|廈門|合肥|青岛|青島|宁波|寧波|济南|濟南|北上广深|Beijing|Shenzhen|Shanghai|Guangzhou|Hangzhou|Chengdu|Wuhan|Zhuhai|Nanjing|Suzhou|Tianjin|Chongqing/i.test(s)&&!/澳門|澳门|台湾|臺灣|Macao|Macau|Taiwan/i.test(s);
 }
 let sourceHealthFilter='';
+const companyDrafts=new Map(), sourceDrafts=new Map();
+// Keep catalogue edits in this browser document, separated by entity and ID.
+function catalogueForm({record, drafts, fields, getEdit, setEdit, path, label, focusId, message}){
+  const key=String(record.id??'');
+  const draft=drafts.get(key);
+  const exitLabel=record.id?'取消编辑':'清空'+label+'草稿';
+  const clear=btn(exitLabel,()=>{
+    if(drafts.has(key)&&!window.confirm('放弃当前'+label+'草稿？'))return;
+    drafts.delete(key);
+    setEdit(null);
+    render();
+    qs('#'+focusId)?.focus();
+  },'small');
+  const f=form([fields({...record,...draft}),paragraph('草稿仅暂留在本页，刷新或关闭浏览器页面后不保留。','subtle')],
+    current=>{
+      const payload=actualData(current), submittedDraft=drafts.get(key);
+      if(record.id)payload.id=record.id;
+      return mutate(path,payload,message,()=>{
+        // If the user has started another edit, don't clear that newer draft.
+        if(drafts.get(key)!==submittedDraft)return;
+        drafts.delete(key);
+        if(String(getEdit()??'')===key)setEdit(null);
+      });
+    },(record.id?'保存':'添加')+label,clear);
+  const remember=()=>{
+    drafts.set(key,Object.fromEntries([...new FormData(f)].filter(([,value])=>typeof value==='string')));
+  };
+  f.addEventListener('input',remember);
+  f.addEventListener('change',remember);
+  return f;
+}
 function discovery(){
   const company=state.companies.find(c=>equalId(c.id,companyEdit))||{};
   const source=state.sources.find(s=>equalId(s.id,sourceEdit))||{};
-  const companyForm=form(node('div','fields',
-    field('company','name','公司名称',{value:company.name,required:true}),
-    field('company','website','公司官网',{kind:'url',value:company.website,placeholder:'https://…'}),
-    field('company','career_url','招聘官网',{kind:'url',value:company.career_url,placeholder:'https://…'}),
-    field('company','notes','备注',{value:company.notes,maxLength:800})),
-    f=>{const d=actualData(f);if(company.id)d.id=company.id;return mutate('/api/company',d,'公司记录已保存。',()=>{companyEdit=null;});},company.id?'保存公司':'添加公司',company.id?[btn('取消编辑',()=>{companyEdit=null;render();})]:[]);
-  const sourceForm=form(node('div','fields',
-    field('source','company','显示的公司名称',{value:source.company,required:true}),
-    field('source','provider','招聘来源',{kind:'select',value:source.provider||'greenhouse',options:Object.entries(providerLabels)}),
-    field('source','board','公开招聘站标识',{value:source.board,required:true,full:true,placeholder:'例如：jobs.lever.co/示例 中的「示例」',hint:'支持 Greenhouse、Lever、Ashby、SmartRecruiters。只填网址中的公司标识，演示来源填 sample。'})),
-    f=>{const d=actualData(f);if(source.id)d.id=source.id;return mutate('/api/source',d,'招聘来源已保存。',()=>{sourceEdit=null;});},source.id?'保存来源':'添加来源',source.id?[btn('取消编辑',()=>{sourceEdit=null;render();})]:[]);
+  const companyForm=catalogueForm({record:company,drafts:companyDrafts,getEdit:()=>companyEdit,setEdit:value=>{companyEdit=value;},
+    path:'/api/company',label:'公司',focusId:'company-name',message:'公司记录已保存。',
+    fields:d=>node('div','fields',
+      field('company','name','公司名称',{value:d.name,required:true}),
+      field('company','website','公司官网',{kind:'url',value:d.website,placeholder:'https://…'}),
+      field('company','career_url','招聘官网',{kind:'url',value:d.career_url,placeholder:'https://…'}),
+      field('company','notes','备注',{value:d.notes,maxLength:800}))});
+  const sourceForm=catalogueForm({record:source,drafts:sourceDrafts,getEdit:()=>sourceEdit,setEdit:value=>{sourceEdit=value;},
+    path:'/api/source',label:'来源',focusId:'source-company',message:'招聘来源已保存。',
+    fields:d=>node('div','fields',
+      field('source','company','显示的公司名称',{value:d.company,required:true}),
+      field('source','provider','招聘来源',{kind:'select',value:d.provider||'greenhouse',options:Object.entries(providerLabels)}),
+      field('source','board','公开招聘站标识',{value:d.board,required:true,full:true,placeholder:'例如：jobs.lever.co/示例 中的「示例」',hint:'支持 Greenhouse、Lever、Ashby、SmartRecruiters。只填网址中的公司标识，演示来源填 sample。'}))});
   const companyHolder=node('div');companyHolder.id='company-results';
   const sourceHolder=node('div');sourceHolder.id='source-results';
   const companyFilter=field('company-filter','search','搜索公司',{kind:'search',value:companySearch,placeholder:'公司名、备注或网址'});
@@ -381,7 +414,7 @@ function discovery(){
       option.textContent=label+'（'+(option.value?counts.get(option.value)||0:candidates.length)+'）';
     }
     const matches=candidates.filter(s=>!sourceHealthFilter||healthOf(s)===sourceHealthFilter);
-    const sourceRows=matches.map(s=>row([node('strong','',s.company),' ',badge(providerLabels[s.provider]||s.provider),shortMeta(s.board,s.last_checked?'上次检查 '+niceDate(s.last_checked):'未检查'),s.last_error?paragraph(s.last_error,'meta'):null],btn('检查',()=>mutate('/api/source/check',{id:s.id},r=>checkMessage(r)),'small'),btn('编辑',()=>{sourceEdit=s.id;render();qs('#source-company')?.focus();},'small'),btn('移除',()=>{if(window.confirm('移除该招聘来源？'))return mutate('/api/source/delete',{id:s.id},'已移除来源。',()=>{if(equalId(sourceEdit,s.id))sourceEdit=null;});},'small')));
+    const sourceRows=matches.map(s=>row([node('strong','',s.company),' ',badge(providerLabels[s.provider]||s.provider),shortMeta(s.board,s.last_checked?'上次检查 '+niceDate(s.last_checked):'未检查'),s.last_error?paragraph(s.last_error,'meta'):null],btn('检查',()=>mutate('/api/source/check',{id:s.id},r=>checkMessage(r)),'small'),btn('编辑',()=>{sourceEdit=s.id;render();qs('#source-company')?.focus();},'small'),btn('移除',()=>{if(window.confirm('移除该招聘来源？'))return mutate('/api/source/delete',{id:s.id},'已移除来源。',()=>{sourceDrafts.delete(String(s.id));if(equalId(sourceEdit,s.id))sourceEdit=null;});},'small')));
     sourceHolder.replaceChildren(shortMeta('匹配 '+matches.length+' / '+state.sources.length+' 个来源'),sourceRows.length?list(sourceRows):empty(state.sources.length?'没有匹配的招聘来源。':'添加来源后再点「检查」。'));
   };
   qs('input',companyFilter).addEventListener('input',e=>{companySearch=e.target.value;renderCompanies();});

@@ -1030,6 +1030,61 @@ async function main(){
   await run('refresh()');
   assert.equal(byid('source-filter-search').value,'ｓｕｍｍｉｔ lever');
   assert(!byid('source-results').textContent.includes('Fictional Harbor Labs'));
+  // Unrelated refresh or tab navigation must not erase a draft or save it.
+  function typeCatalogue(id,value,event='input'){
+    const input=byid(id); const form=nodes(root).find(n=>n.tagName==='form'&&nodes(n).includes(input));
+    input.value=value;form.handlers[event]?.({target:input});
+  }
+  const catalogueBefore=await run("request('/api/state')");
+  typeCatalogue('company-name','Independent unsaved company');
+  typeCatalogue('company-notes','  Keep exact draft spacing  ');
+  typeCatalogue('source-company','Independent unsaved source');
+  typeCatalogue('source-provider','ashby','change');
+  typeCatalogue('source-board','fictional-draft-board');
+  await run('refresh()');
+  assert.equal(byid('company-name').value,'Independent unsaved company');
+  assert.equal(byid('company-notes').value,'  Keep exact draft spacing  ');
+  assert.equal(byid('source-company').value,'Independent unsaved source');
+  assert.equal(byid('source-provider').value,'ashby');
+  assert.equal(byid('source-board').value,'fictional-draft-board');
+  run("setTab('dashboard');setTab('discovery')");
+  assert.equal(byid('company-name').value,'Independent unsaved company');
+  assert.equal(byid('source-board').value,'fictional-draft-board');
+  const editCatalogue=async (holder,name)=>{
+    const item=nodes(byid(holder)).find(n=>n.tagName==='li'&&n.textContent.includes(name));
+    await nodes(item).find(n=>n.tagName==='button'&&n.textContent==='编辑').handlers.click();
+  };
+  await editCatalogue('company-results','Fictional Harbor Labs');
+  assert.equal(byid('company-name').value,'Fictional Harbor Labs');
+  typeCatalogue('company-notes','Unsaved Harbor edit');
+  await editCatalogue('company-results','Fictional Summit Labs');
+  assert.equal(byid('company-notes').value,'Operations team');
+  await editCatalogue('company-results','Fictional Harbor Labs');
+  assert.equal(byid('company-notes').value,'Unsaved Harbor edit');
+  await click('取消编辑');
+  assert.equal(byid('company-name').value,'Independent unsaved company');
+  await editCatalogue('company-results','Fictional Harbor Labs');
+  assert.equal(byid('company-notes').value,'Research team');
+  await click('取消编辑');
+  assert.deepEqual((await run("request('/api/state')")).companies,catalogueBefore.companies);
+  assert.deepEqual((await run("request('/api/state')")).sources,catalogueBefore.sources);
+  await click('清空公司草稿');
+  assert.equal(byid('company-name').value,'');
+  assert.equal(byid('source-board').value,'fictional-draft-board');
+  // A failed save keeps its draft across server refresh; a successful save
+  // clears only the submitted form, and trims the value only on storage.
+  typeCatalogue('source-board','invalid board with spaces');
+  await submit('source-board');
+  await run('refresh()');
+  assert.equal(byid('source-board').value,'invalid board with spaces');
+  assert.deepEqual((await run("request('/api/state')")).sources,catalogueBefore.sources);
+  typeCatalogue('company-name',' Fictional Draft Saved ');
+  await submit('company-name');
+  assert.equal(byid('company-name').value,'');
+  assert.equal(byid('source-board').value,'invalid board with spaces');
+  assert((await run("request('/api/state')")).companies.some(c=>c.name==='Fictional Draft Saved'));
+  await click('清空来源草稿');
+  assert.equal(byid('source-board').value,'');
   const stored=await run("request('/api/state')");
   assert(stored.companies.some(c=>c.name==='Fictional Harbor Labs'));
   assert(stored.sources.some(c=>c.board==='harborfixture'));
