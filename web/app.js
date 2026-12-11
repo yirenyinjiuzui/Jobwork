@@ -10,7 +10,7 @@ const providerLabels = {greenhouse:'Greenhouse', greenhouse_eu:'Greenhouse 欧�
 const emptyState = () => ({applications:[],companies:[],sources:[],jobs:[],notifications:[],today:[],profile:{}});
 let pendingActions=0, pollActive=false, desktopAlerts=false;
 let captureDraft=null, manualJobDraft=null, applicationView='list', applicationSort='updated';
-let companySearch='', sourceSearch='';
+let companySearch='', sourceSearch='', submittedFrom='', submittedTo='';
 const applicationPageSize=150;
 let applicationLimit=applicationPageSize;
 const jobPageSize=120;
@@ -295,6 +295,19 @@ function dashboardAssessments(a){
   summary.id='dashboard-assessments-'+a.id;
   return summary;
 }
+function validDay(day){
+  return /^[0-9]{4}-[0-9]{2}-[0-9]{2}$/.test(day)&&!day.startsWith('0000')&&
+    Number.isFinite(Date.parse(day+'T00:00:00Z'))&&new Date(day+'T00:00:00Z').toISOString().slice(0,10)===day;
+}
+function recordedSubmissionDay(a){
+  if(a.date_precision?.submitted_at==='estimated')return '';
+  const value=fieldDate(a.submitted_at), day=value.slice(0,10);
+  return /^\d{4}-\d{2}-\d{2}(?: \d{2}:\d{2})?$/.test(value)&&validDay(day)?day:'';
+}
+function submissionDateError(){
+  if((submittedFrom&&!validDay(submittedFrom))||(submittedTo&&!validDay(submittedTo)))return '请输入有效的实际投递日期。';
+  return submittedFrom&&submittedTo&&submittedFrom>submittedTo?'起始日期不能晚于结束日期。':'';
+}
 // Count recorded submission dates, never inferred from creation/update time.
 function submissionActivity(applications, now=new Date()){
   const today=fieldDate(now.toISOString()).slice(0,10);
@@ -302,10 +315,8 @@ function submissionActivity(applications, now=new Date()){
   const week=since(7), month=since(30);
   const result={today,week,month,todayCount:0,weekCount:0,monthCount:0,unknown:0,future:0};
   for(const a of applications){
-    const value=fieldDate(a.submitted_at), day=value.slice(0,10);
-    const valid=/^\d{4}-\d{2}-\d{2}(?: \d{2}:\d{2})?$/.test(value)&&
-      Number.isFinite(Date.parse(day+'T00:00:00Z'))&&new Date(day+'T00:00:00Z').toISOString().slice(0,10)===day;
-    if(!valid||a.date_precision?.submitted_at==='estimated'){
+    const day=recordedSubmissionDay(a);
+    if(!day){
       if(a.status!=='saved')result.unknown++;
       continue;
     }
@@ -557,9 +568,15 @@ function tracking(){
   const searchField=field('app-filter','search','搜索记录',{kind:'search',value:search,placeholder:'输入公司、岗位、地点、编号或简历版本'});
   const filterField=field('app-filter','status','当前状态',{kind:'select',value:statusFilter,options:[['','全部状态'],...Object.entries(statusLabels)]});
   const typeField=field('app-filter','career_type','岗位类型',{kind:'select',value:applicationTypeFilter,options:[['','全部类型'],...Object.entries(typeLabels)]});
+  const fromField=field('app-filter','submitted-from','投递日期起',{kind:'date',value:submittedFrom});
+  const toField=field('app-filter','submitted-to','投递日期止',{kind:'date',value:submittedTo});
+  const from=qs('input',fromField), to=qs('input',toField);
+  const dateMessage=paragraph('','meta');dateMessage.id='submission-date-feedback';
+  dateMessage.setAttribute('aria-live','polite');
+  for(const input of [from,to])input.setAttribute('aria-describedby',dateMessage.id);
   const sortField=field('app-filter','sort','显示排序',{kind:'select',value:applicationSort,options:[['updated','最近更新'],['submitted-desc','投递时间：新到旧'],['submitted-asc','投递时间：旧到新'],['schedule-asc','最早日程：早到晚']]});
   const holder=node('div');holder.id='application-results';holder.tabIndex=-1;
-  // Facets show all keyword/type matches (including hidden pages), ignoring the
+  // Facets show all keyword/type/date matches (including hidden pages), ignoring the
   // current status filter so users can jump directly to another stage.
   const facets=[['','全部'],...Object.entries(statusLabels)].map(([status,label])=>{
     const button=btn(label,()=>{
@@ -576,6 +593,11 @@ function tracking(){
   facetGroup.setAttribute('role','group');
   facetGroup.setAttribute('aria-label','按状态快速筛选');
   const renderResults=(revealFrom=null)=>{
+    const dateError=submissionDateError();
+    dateMessage.textContent=dateError||'按香港日期筛选，含首尾两天；未填写或仅有推算日期的投递不会计入。';
+    for(const input of [from,to]){
+      if(dateError)input.setAttribute('aria-invalid','true');else input.removeAttribute('aria-invalid');
+    }
     const candidates=applicationCandidates();
     const counts=new Map();
     for(const a of candidates)counts.set(a.status,(counts.get(a.status)||0)+1);
@@ -601,15 +623,18 @@ function tracking(){
   qs('select',filterField).addEventListener('change',e=>{statusFilter=e.target.value;applicationLimit=applicationPageSize;renderResults();});
   qs('select',typeField).addEventListener('change',e=>{applicationTypeFilter=e.target.value;applicationLimit=applicationPageSize;renderResults();});
   qs('select',sortField).addEventListener('change',e=>{applicationSort=e.target.value;applicationLimit=applicationPageSize;renderResults();});
+  from.addEventListener('change',()=>{submittedFrom=from.value;applicationLimit=applicationPageSize;renderResults();});
+  to.addEventListener('change',()=>{submittedTo=to.value;applicationLimit=applicationPageSize;renderResults();});
   const clearFilters=btn('清除筛选',()=>{
-    search='';statusFilter='';applicationTypeFilter='';applicationLimit=applicationPageSize;
+    search='';statusFilter='';applicationTypeFilter='';submittedFrom='';submittedTo='';applicationLimit=applicationPageSize;
     qs('input',searchField).value='';
     qs('select',filterField).value='';
     qs('select',typeField).value='';
+    from.value='';to.value='';
     renderResults();
     qs('input',searchField).focus();
   },'small');
-  clearFilters.title='清空关键词、状态和岗位类型；保留排序、查看方式及编辑草稿';
+  clearFilters.title='清空关键词、状态、岗位类型及日期；保留排序、查看方式及编辑草稿';
   const resumeExamples=[state.profile?.resume_zh,state.profile?.resume_en].filter(Boolean)
     .map(x=>String(x).split(/[\\/]/).filter(Boolean).slice(-1)[0]).filter(Boolean);
   const editorCalendar=node('div','calendar-action',calendarContents(a));editorCalendar.id='editor-calendar';
@@ -647,7 +672,7 @@ function tracking(){
   return [head('工作台 / 03','投递追踪','区分每个岗位的状态，改期和延期留在同一条时间线。',[btn('+ 新增记录',()=>{currentEdit=null;render();qs('#editor')?.scrollIntoView();qs('#app-company')?.focus({preventScroll:true});},'primary'),link('导出全部投递 CSV','/api/export','btn')]),
     node('div','grid stack',editor,noticeCard(a)),
     card('跨岗位通知回顾',recentNoticeHistory()),
-    card('全部投递',node('div','inline',searchField,filterField,typeField,sortField,viewPicker,clearFilters),paragraph('按关键词和岗位类型统计各状态（含未展开记录），点击状态快速切换。','subtle'),facetGroup,state.applications.some(hasCalendarDates)?node('div','actions',bulkCalendarLink(),paragraph('包含全部仍有日程的记录（含过去日期），不受列表筛选影响；仅下载，不自动同步。','subtle')):null,holder)];
+    card('全部投递',node('div','inline',searchField,filterField,typeField,sortField,viewPicker,clearFilters),node('div','inline',fromField,toField),dateMessage,paragraph('按关键词、岗位类型和日期统计各状态（含未展开记录），点击状态快速切换。','subtle'),facetGroup,state.applications.some(hasCalendarDates)?node('div','actions',bulkCalendarLink(),paragraph('包含全部仍有日程的记录（含过去日期），不受列表筛选影响；仅下载，不自动同步。','subtle')):null,holder)];
 }
 // Use only dates relevant to the current stage, matching calendar scope.
 function earliestScheduleDate(a){
@@ -680,7 +705,13 @@ function sortApplications(rows){
 }
 function submissionStamp(a){return stamp(a,'submitted_at','投递')||'投递时间未知';}
 function applicationCandidates(){
-  return state.applications.filter(a=>!applicationTypeFilter||a.career_type===applicationTypeFilter).filter(recordSearch(search,true));
+  if(submissionDateError())return [];
+  return state.applications.filter(a=>!applicationTypeFilter||a.career_type===applicationTypeFilter)
+    .filter(recordSearch(search,true)).filter(a=>{
+      if(!submittedFrom&&!submittedTo)return true;
+      const day=recordedSubmissionDay(a);
+      return day&&(!submittedFrom||day>=submittedFrom)&&(!submittedTo||day<=submittedTo);
+    });
 }
 function renderApplications(target,revealFrom,candidates,renderResults){
   const rows=sortApplications(candidates.filter(a=>!statusFilter||a.status===statusFilter));
@@ -688,8 +719,11 @@ function renderApplications(target,revealFrom,candidates,renderResults){
   target.replaceChildren(shortMeta('匹配 '+rows.length+' 条记录'+(visible.length<rows.length?' · 已显示 '+visible.length+' 条':'')));
   if(applicationSort==='schedule-asc')target.append(paragraph('按当前状态相关的最早日程排列（含过去日期、个人跟进；同日未注明时刻置于明确时刻之后，无日程置底）。看板在各状态列内排序。','subtle'));
   if(!rows.length){target.append(empty(state.applications.length?'没有匹配的投递，请调整条件或点击「清除筛选」。':'暂无投递记录。先建立一条投递记录，或导入模拟数据。'));return;}
-  if(search.normalize('NFKC').trim()||statusFilter||applicationTypeFilter){
-    const url='/api/export?q='+encodeURIComponent(search)+'&status='+encodeURIComponent(statusFilter)+'&career_type='+encodeURIComponent(applicationTypeFilter);
+  if(search.normalize('NFKC').trim()||statusFilter||applicationTypeFilter||submittedFrom||submittedTo){
+    const params=new URLSearchParams({q:search,status:statusFilter,career_type:applicationTypeFilter});
+    if(submittedFrom)params.set('submitted_from',submittedFrom);
+    if(submittedTo)params.set('submitted_to',submittedTo);
+    const url='/api/export?'+params;
     const exportLink=link('导出筛选结果 CSV（'+rows.length+' 条）',url,'btn small');
     exportLink.removeAttribute('target');
     const calendarCount=rows.filter(hasCalendarDates).length;
