@@ -284,6 +284,20 @@ class Store:
         # Notice ordering metadata is reserved for the importer.
         clean={k:v for k,v in data.items() if k in (*APP_FIELDS[:-2],'id')}
         with self.connect(True) as db:
+            if 'expected_fields' in data:
+                expected=data['expected_fields']
+                if not clean.get('id') or not isinstance(expected,dict) or any(
+                        k not in APP_FIELDS[:-2] or not isinstance(v,str) for k,v in expected.items()):
+                    raise ValueError('无效的投递编辑基线，请重新打开该记录。')
+                current=self.record(db,'applications',clean['id'])
+                changed=clean.keys()-{'id'}
+                required=changed
+                if 'status' in changed:required|={'interview_reply_by'}
+                if 'interview_reply_by' in changed:required|={'status'}
+                if not current or not required.issubset(expected) or any(current[k]!=v for k,v in expected.items()):
+                    raise ValueError('这条投递的相关字段已在别处更新，未覆盖新内容。草稿仍在当前页，请另开一页对照最新记录后再编辑。')
+                if not changed:
+                    return current
             return self._save_application(db,{**clean,'_manual':True})
 
     def save_company(self,data):
