@@ -111,11 +111,11 @@ class WorkbenchServer(ThreadingHTTPServer):
             self.socket.setsockopt(socket.SOL_SOCKET,socket.SO_EXCLUSIVEADDRUSE,1)
         super().server_bind()
 
-    def check(self,id=None,*,include_demo=True):
+    def check(self,id=None,*,include_demo=True,expected_instance=None):
         if not self.check_lock.acquire(blocking=False):
             raise InputError('已在检查招聘源，请稍后刷新')
         try:
-            return self.store.check_sources(id,include_demo=include_demo)
+            return self.store.check_sources(id,include_demo=include_demo,expected_instance=expected_instance)
         finally:
             self.check_lock.release()
 
@@ -305,7 +305,7 @@ class Handler(BaseHTTPRequestHandler):
         if path=='/api/source':
             return {'source':store.save_source(d)}
         if path=='/api/source/check':
-            return {'results':self.server.check(d.get('id'))}
+            return {'results':self.server.check(d.get('id'),expected_instance=d.get('expected_instance'))}
         if path=='/api/job/confirm-closed':
             return store.confirm_job_closed(d)
         if path=='/api/source/delete':

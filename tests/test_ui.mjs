@@ -1216,6 +1216,15 @@ async function main(){
   await sourceApi('/api/source/delete',{id:removedSource.id});
   const replacement=(await sourceApi('/api/source',{...sourcePayload,company:'Synthetic replacement source'})).source;
   assert.equal(replacement.id,removedSource.id);
+  const beforeStaleCheck=await run("request('/api/state')");
+  await sourceButton(sourcePayload.company,'检查');
+  const afterStaleCheck=await run("request('/api/state')");
+  assert.equal(afterStaleCheck.jobs.filter(j=>j.board_id===replacement.id).length,0,'stale check must not initialize the replacement source');
+  assert.match(byid('errors').textContent,/已删除或重建.*未检查/);
+  assert.deepEqual(afterStaleCheck.sources,beforeStaleCheck.sources);
+  assert.deepEqual(afterStaleCheck.jobs,beforeStaleCheck.jobs);
+  assert.deepEqual(afterStaleCheck.notifications,beforeStaleCheck.notifications);
+  assert.equal(byid('source-company').value,'Other source draft remains');
   await sourceApi('/api/source/check',{id:replacement.id});
   const replacementEntry=(await run("request('/api/state')")).sources.find(s=>s.id===replacement.id);
   assert(oldInstance);assert(replacementEntry.source_instance);
