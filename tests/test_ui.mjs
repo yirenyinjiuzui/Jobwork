@@ -1086,9 +1086,106 @@ async function main(){
   await run('refresh()');
   assert.equal(byid('source-filter-search').value,'ｓｕｍｍｉｔ lever');
   assert(!byid('source-results').textContent.includes('Fictional Harbor Labs'));
+  // Unrelated refresh or tab navigation must not erase a draft or save it.
+  function typeCatalogue(id,value,event='input'){
+    const input=byid(id); const form=nodes(root).find(n=>n.tagName==='form'&&nodes(n).includes(input));
+    input.value=value;form.handlers[event]?.({target:input});
+  }
+  const catalogueBefore=await run("request('/api/state')");
+  typeCatalogue('company-name','Independent unsaved company');
+  typeCatalogue('company-notes','  Keep exact draft spacing  ');
+  typeCatalogue('source-company','Independent unsaved source');
+  typeCatalogue('source-provider','ashby','change');
+  typeCatalogue('source-board','fictional-draft-board');
+  await run('refresh()');
+  assert.equal(byid('company-name').value,'Independent unsaved company');
+  assert.equal(byid('company-notes').value,'  Keep exact draft spacing  ');
+  assert.equal(byid('source-company').value,'Independent unsaved source');
+  assert.equal(byid('source-provider').value,'ashby');
+  assert.equal(byid('source-board').value,'fictional-draft-board');
+  run("setTab('dashboard');setTab('discovery')");
+  assert.equal(byid('company-name').value,'Independent unsaved company');
+  assert.equal(byid('source-board').value,'fictional-draft-board');
+  const editCatalogue=async (holder,name)=>{
+    const item=nodes(byid(holder)).find(n=>n.tagName==='li'&&n.textContent.includes(name));
+    await nodes(item).find(n=>n.tagName==='button'&&n.textContent==='编辑').handlers.click();
+  };
+  await editCatalogue('company-results','Fictional Harbor Labs');
+  assert.equal(byid('company-name').value,'Fictional Harbor Labs');
+  typeCatalogue('company-notes','Unsaved Harbor edit');
+  await editCatalogue('company-results','Fictional Summit Labs');
+  assert.equal(byid('company-notes').value,'Operations team');
+  await editCatalogue('company-results','Fictional Harbor Labs');
+  assert.equal(byid('company-notes').value,'Unsaved Harbor edit');
+  await click('取消编辑');
+  assert.equal(byid('company-name').value,'Independent unsaved company');
+  await editCatalogue('company-results','Fictional Harbor Labs');
+  assert.equal(byid('company-notes').value,'Research team');
+  await click('取消编辑');
+  assert.deepEqual((await run("request('/api/state')")).companies,catalogueBefore.companies);
+  assert.deepEqual((await run("request('/api/state')")).sources,catalogueBefore.sources);
+  await click('清空公司草稿');
+  assert.equal(byid('company-name').value,'');
+  assert.equal(byid('source-board').value,'fictional-draft-board');
+  // A failed save keeps its draft across server refresh; a successful save
+  // clears only the submitted form, and trims the value only on storage.
+  typeCatalogue('source-board','invalid board with spaces');
+  await submit('source-board');
+  await run('refresh()');
+  assert.equal(byid('source-board').value,'invalid board with spaces');
+  assert.deepEqual((await run("request('/api/state')")).sources,catalogueBefore.sources);
+  typeCatalogue('company-name',' Fictional Draft Saved ');
+  await submit('company-name');
+  assert.equal(byid('company-name').value,'');
+  assert.equal(byid('source-board').value,'invalid board with spaces');
+  assert((await run("request('/api/state')")).companies.some(c=>c.name==='Fictional Draft Saved'));
+  await click('清空来源草稿');
+  assert.equal(byid('source-board').value,'');
   const stored=await run("request('/api/state')");
   assert(stored.companies.some(c=>c.name==='Fictional Harbor Labs'));
   assert(stored.sources.some(c=>c.board==='harborfixture'));
+  // Another browser tab deletes and recreates the last source, reusing the row ID.
+  const sourceApi=(path,payload)=>run(`request('${path}',${JSON.stringify(payload)})`);
+  const sourceButton=async (name,label)=>{
+    const item=nodes(byid('source-results')).find(n=>n.tagName==='li'&&n.textContent.includes(name));
+    assert(item,name);
+    await nodes(item).find(n=>n.tagName==='button'&&n.textContent===label).handlers.click();
+  };
+  run("sourceSearch='';sourceHealthFilter=''");
+  const keepSource=(await sourceApi('/api/source',{provider:'demo',board:'keep-draft',company:'Synthetic other source'})).source;
+  const sourcePayload={provider:'demo',board:'reused-draft',company:'Synthetic source before deletion'};
+  const removedSource=(await sourceApi('/api/source',sourcePayload)).source;
+  await run('refresh()');
+  const oldInstance=(await run("request('/api/state')")).sources.find(s=>s.id===removedSource.id).source_instance;
+  await sourceButton(sourcePayload.company,'编辑');
+  typeCatalogue('source-company','Obsolete draft must never rename replacement');
+  await sourceButton('Synthetic other source','编辑');
+  typeCatalogue('source-company','Other source draft remains');
+  await sourceApi('/api/source/delete',{id:removedSource.id});
+  const replacement=(await sourceApi('/api/source',{...sourcePayload,company:'Synthetic replacement source'})).source;
+  assert.equal(replacement.id,removedSource.id);
+  await sourceApi('/api/source/check',{id:replacement.id});
+  const replacementEntry=(await run("request('/api/state')")).sources.find(s=>s.id===replacement.id);
+  assert(oldInstance);assert(replacementEntry.source_instance);
+  assert.notEqual(replacementEntry.source_instance,oldInstance);
+  await assert.rejects(sourceApi('/api/source',{...sourcePayload,id:removedSource.id,expected_instance:oldInstance}),/已删除或重建/);
+  await assert.rejects(sourceApi('/api/source/delete',{id:removedSource.id,expected_instance:oldInstance}),/已删除或重建/);
+  await sourceButton('Synthetic other source','检查');
+  await sourceButton('Synthetic replacement source','编辑');
+  assert.equal(byid('source-company').value,'Synthetic replacement source');
+  typeCatalogue('source-company','Confirmed replacement label');
+  await submit('source-company');
+  const afterReplacement=await run("request('/api/state')");
+  assert.equal(afterReplacement.sources.find(s=>s.id===replacement.id).company,'Confirmed replacement label');
+  const associated=afterReplacement.jobs.filter(j=>j.board_id===replacement.id);
+  assert.equal(associated.length,2);
+  assert(associated.every(j=>j.company==='Confirmed replacement label'));
+  await sourceButton('Synthetic other source','编辑');
+  assert.equal(byid('source-company').value,'Other source draft remains');
+  await click('取消编辑');
+  await sourceApi('/api/source/delete',{id:replacement.id});
+  await sourceApi('/api/source/delete',{id:keepSource.id});
+  await run('refresh()');
   // Reproduce source triage with simulated last-check metadata, never contacting real boards.
   run(`state.sources=state.sources.map(s=>s.board==='harborfixture'?{...s,last_checked:'2026-12-10T09:00+08:00',last_error:'模拟部分返回，须核对'}:s.board==='summitfixture'?{...s,last_checked:'2026-12-10T09:00+08:00',last_error:''}:s);sourceSearch='Fictional Labs';render()`);
   const sourceHealth=byid('source-filter-health');
