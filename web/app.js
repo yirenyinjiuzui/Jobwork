@@ -894,30 +894,49 @@ function recentNoticeHistory(){
   return box;
 }
 function historyDetails(application){
-  const holder=node('div','',paragraph('展开后读取该岗位的时间线。','meta'));
-  const box=details('查看时间线',holder);let loaded=false;
-  box.addEventListener('toggle',async()=>{
-    if(!box.open||loaded)return;
-    loaded=true;holder.replaceChildren(paragraph('读取中…','meta'));
+  const status=paragraph('展开后读取该岗位的时间线。','meta');
+  status.setAttribute('role','status');
+  const refreshButton=btn('刷新时间线',null,'small');
+  const order=field('history','order','时间线排序',{kind:'select',value:'imported',options:[['imported','导入时间：新到旧'],['sent','通知发送时间：新到旧']],hint:'发送时间未知置于末尾；仅有日期时，不推测具体时刻。'});
+  order.hidden=true;
+  const select=qs('select',order),content=node('div');
+  const box=details('查看时间线',node('div','actions',refreshButton,status),order,content);
+  let events=null,busy=false;
+  const renderHistory=()=>{
+    if(!events)return;
+    order.hidden=!events.length;
+    if(!events.length){content.replaceChildren(empty('还没有已确认的导入通知。'));return;}
+    const sorted=select.value==='sent'?sortHistoryBySent(events):events;
+    content.replaceChildren(list(sorted.map(e=>{
+      const item=row([node('strong','',statusName(e.status)),' ',badge(e.applied===0||e.applied===false?'仅保留历史':'已记录'),
+        shortMeta(historySentLabel(e),e.created_at?'导入 '+niceDate(e.created_at):null),
+        e.notes?paragraph(Array.isArray(e.notes)?e.notes.join('；'):e.notes,'meta'):null],link('来源',e.source_url,'btn small'));
+      item.id='history-event-'+e.id;return item;
+    })));
+  };
+  const load=async()=>{
+    if(busy)return;
+    busy=true;
+    refreshButton.setAttribute('aria-disabled','true');
+    status.textContent='读取中…';
     try{
       const response=await request('/api/history?id='+encodeURIComponent(application.id));
-      const events=Array.isArray(response)?response:response.events||response.history||[];
-      if(!events.length){holder.replaceChildren(empty('还没有已确认的导入通知。'));return;}
-      const order=field('history','order','时间线排序',{kind:'select',value:'imported',options:[['imported','导入时间：新到旧'],['sent','通知发送时间：新到旧']],hint:'发送时间未知置于末尾；仅有日期时，不推测具体时刻。'});
-      const select=qs('select',order),content=node('div');
-      const renderHistory=()=>{
-        const sorted=select.value==='sent'?sortHistoryBySent(events):events;
-        content.replaceChildren(list(sorted.map(e=>{
-          const item=row([node('strong','',statusName(e.status)),' ',badge(e.applied===0||e.applied===false?'仅保留历史':'已记录'),
-            shortMeta(historySentLabel(e),e.created_at?'导入 '+niceDate(e.created_at):null),
-            e.notes?paragraph(Array.isArray(e.notes)?e.notes.join('；'):e.notes,'meta'):null],link('来源',e.source_url,'btn small'));
-          item.id='history-event-'+e.id;return item;
-        })));
-      };
-      select.addEventListener('change',renderHistory);
-      holder.replaceChildren(order,content);renderHistory();
-    }catch(e){loaded=false;holder.replaceChildren(paragraph(e.message,'meta'));}
-  });
+      const rows=Array.isArray(response)?response:response?.events??response?.history;
+      if(!Array.isArray(rows))throw new Error('本地服务没有返回有效的时间线。');
+      events=rows;renderHistory();
+      refreshButton.textContent='刷新时间线';
+      status.textContent='已读取 '+events.length+' 条通知。';
+    }catch(e){
+      status.textContent='读取失败：'+e.message+(events!==null?' 仍显示上次读取的结果。':'');
+      refreshButton.textContent='重试读取';
+    }finally{
+      busy=false;
+      refreshButton.setAttribute('aria-disabled','false');
+    }
+  };
+  select.addEventListener('change',renderHistory);
+  refreshButton.addEventListener('click',load);
+  box.addEventListener('toggle',()=>{if(box.open&&events===null)return load();});
   return box;
 }
 function readAsBase64(file, max){
