@@ -309,11 +309,15 @@ async function main(){
   assert(nodes(recentBox).includes(refreshRecent),'refresh button remains mounted after successful read');
   assert.equal(document.activeElement,refreshRecent);
   assert(recentBox.textContent.includes('已刷新'));
+  const recentRows=nodes(recentBox).find(n=>n.tagName==='ul'||n.tagName==='ol');
+  assert(recentRows?.textContent.includes(current.company));
   run("globalThis.recentOriginalFetch=fetch; globalThis.fetch=(p,i)=>p==='/api/history/recent'?Promise.resolve({ok:false,status:503,json:async()=>({error:'Synthetic 503'})}):recentOriginalFetch(p,i)");
   await refreshRecent.handlers.click();
   assert(nodes(recentBox).includes(refreshRecent),'retry uses the same mounted button');
   assert.equal(document.activeElement,refreshRecent);
   assert(recentBox.textContent.includes('Synthetic 503'));
+  assert.match(recentBox.textContent,/仍显示上次读取的结果/);
+  assert(nodes(recentBox).includes(recentRows),'a transient refresh failure keeps the last successful notice list');
   assert.equal(refreshRecent.textContent,'重试读取');
   run("globalThis.fetch=recentOriginalFetch");
   await refreshRecent.handlers.click();
@@ -323,6 +327,23 @@ async function main(){
 
   assert.equal(byid('app-title').value,'Keep draft while reading');
   assert.deepEqual(await run("request('/api/state')"),beforeRecent);
+
+  // On first failure there is no cached result. A successful empty response,
+  // unlike first failure, is a result worth preserving if a later read fails.
+  const emptyRecent=run('recentNoticeHistory()');
+  const emptyRecentButton=nodes(emptyRecent).find(n=>n.tagName==='button');
+  run("globalThis.fetch=(p,i)=>p==='/api/history/recent'?Promise.reject(new Error('Synthetic offline')):recentOriginalFetch(p,i)");
+  await emptyRecentButton.handlers.click();
+  assert.match(emptyRecent.textContent,/读取失败/);
+  assert.doesNotMatch(emptyRecent.textContent,/上次读取|尚无已确认/);
+  run("globalThis.fetch=(p,i)=>p==='/api/history/recent'?Promise.resolve({ok:true,json:async()=>({events:[],has_more:false})}):recentOriginalFetch(p,i)");
+  await emptyRecentButton.handlers.click();
+  assert.match(emptyRecent.textContent,/尚无已确认/);
+  run("globalThis.fetch=(p,i)=>p==='/api/history/recent'?Promise.resolve({ok:true,json:async()=>({})}):recentOriginalFetch(p,i)");
+  await emptyRecentButton.handlers.click();
+  assert.match(emptyRecent.textContent,/没有返回有效的近期通知.*仍显示上次读取/);
+  assert.match(emptyRecent.textContent,/尚无已确认/);
+  run("globalThis.fetch=recentOriginalFetch");
 
   run("setTab('profile')");
   assert.equal(byid('profile-coverage-education').textContent,'0/0');

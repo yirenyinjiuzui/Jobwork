@@ -899,7 +899,7 @@ function recentNoticeHistory(){
   const refreshButton=btn('刷新近期通知',null,'small');
   const holder=node('div','',node('div','actions',refreshButton,status),results);
   const box=details('近期确认通知（全部岗位）',holder);
-  let busy=false;
+  let busy=false, loaded=false;
   const load=async()=>{
     if(busy)return;
     busy=true;
@@ -907,6 +907,7 @@ function recentNoticeHistory(){
     status.textContent='读取中…';
     try{
       const result=await request('/api/history/recent');
+      if(!Array.isArray(result?.events))throw new Error('本地服务没有返回有效的近期通知。');
       results.replaceChildren(node('div','',
         paragraph('按导入时间从新到旧；显示的是通知中的状态，不是岗位当前状态。只含已确认导入的通知，不是完整状态变更记录。','subtle'),
         result.events.length?list(result.events.map(e=>row([
@@ -916,11 +917,11 @@ function recentNoticeHistory(){
           shortMeta(historySentLabel(e),e.created_at?'导入 '+niceDate(e.created_at):null)
         ]))):empty('尚无已确认导入的通知。'),
         result.has_more?paragraph('仅显示最近 50 条；更早的通知可在单个岗位时间线查看。','meta'):null));
+      loaded=true;
       refreshButton.textContent='刷新近期通知';
       status.textContent='已刷新，显示 '+result.events.length+' 条通知'+(result.has_more?'（还有更早的通知）':'')+'。';
     }catch(e){
-      results.replaceChildren();
-      status.textContent='读取失败：'+e.message;
+      status.textContent='读取失败：'+e.message+(loaded?' 仍显示上次读取的结果。':'');
       refreshButton.textContent='重试读取';
     }finally{
       busy=false;
