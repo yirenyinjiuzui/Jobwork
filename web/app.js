@@ -902,7 +902,7 @@ function noticeCard(app){
     },'解析并预览');
   return card('导入招聘通知',paragraph('不会连接邮箱或发消息。解析结果可能不准，确认之后才写入台账。','meta'),noticeEntry,previewHolder);
 }
-function renderPreview({token,notice:n,match:m}){
+function renderPreview({token,notice:n,match:m,retained_reply_deadlines:retained={}}){
   if(!n||!token)throw new Error('没有收到有效的预览结果。');
   const rows=state.applications||[];
   const options=n.assessment_completion?[['','请选择对应的已有投递']]:[['','请选择对应岗位或新建'],['__new','新建投递记录']];
@@ -912,7 +912,20 @@ function renderPreview({token,notice:n,match:m}){
   const title=node('h3','','确认本次导入');title.tabIndex=-1;
   const warning=[...(Array.isArray(n.warnings)?n.warnings:[]),m?.ambiguous?(m.reason||'匹配不明确，必须由你复核。'):!selection?'没有自动关联，请核对要写入的岗位。':''].filter(Boolean);
   const oldVals={company:plain(n.company),title:plain(n.title),requisition:plain(n.requisition),status:n.has_explicit_status===false?'':plain(n.status),deadline:fieldDate(n.deadline),interview_at:fieldDate(n.interview_at),interview_reply_by:fieldDate(n.interview_reply_by),next_action:plain(n.next_action)};
-  return node('section','details',title,
+  const replyHint=paragraph('','meta');replyHint.id='review-retained-reply';replyHint.setAttribute('role','status');
+  const replyChoice=node('div','field full',replyHint,
+    field('review','clear_interview_reply','清除旧的面试回复期限',{kind:'checkbox',value:'yes'}));
+  const replyCheckbox=replyChoice.querySelector('input');
+  replyCheckbox.setAttribute('aria-describedby',replyHint.id);
+  function syncReplyChoice(f, reset=false){
+    const {target,status,interview_at,interview_reply_by}=f.elements;
+    const deadline=Object.hasOwn(retained,target.value)?retained[target.value]:'';
+    const show=Boolean(deadline&&status.value===oldVals.status&&interview_at.value.trim()===oldVals.interview_at&&!interview_reply_by.value.trim());
+    replyChoice.hidden=!show;replyCheckbox.disabled=!show;
+    if(reset||!show)replyCheckbox.checked=false;
+    replyHint.textContent=show?'新通知没有回复期限。默认保留台账中的旧期限（香港时间）：'+fieldDate(deadline)+'。仅在确认旧期限不再适用时清除。':'';
+  }
+  const section=node('section','details',title,
     paragraph(exact?'建议关联：'+exact.company+' / '+exact.title:'当前没有自动匹配。','meta'),
     shortMeta(({high:'提取置信度：高',medium:'提取置信度：中',low:'提取置信度：低'})[n.confidence],n.received_at?'通知发送时间 '+niceDate(n.received_at):''),
     n.timing_evidence?paragraph('发送：'+(n.timing_evidence.sent_at||'未知')+'；预约：'+(n.timing_evidence.event_at||'未识别')+'；实际投递：'+n.timing_evidence.applications.map(a=>'#'+a.id+' '+(a.submitted_at||'未知')).join(' / '),'meta'):null,
@@ -928,6 +941,7 @@ function renderPreview({token,notice:n,match:m}){
       field('review','deadline','申请或其他流程截止（香港）',{value:oldVals.deadline,hint:precisionLabel(n,'deadline')}),
       field('review','interview_at','本次面试时间（香港）',{value:oldVals.interview_at,hint:precisionLabel(n,'interview_at')}),
       field('review','interview_reply_by','本次面试回复期限（香港）',{value:oldVals.interview_reply_by,hint:precisionLabel(n,'interview_reply_by')}),
+      replyChoice,
       field('review','next_action','本次下一步',{value:oldVals.next_action,full:true}),
       n.assessment_completion_confirmation_required?field('review','assessment_completion_confirmed','确认仅完成测评 '+(n.assessment_id||'（未知，不能清除待办）'),{kind:'checkbox',value:'yes',full:true}):null,
       n.assessment_confirmation_required?field('review','same_assessment_confirmed','已核实来源与发送时间，并确认本通知属于同一测评 '+(n.assessment_id||'（编号未知，不能自动改截止）'),{kind:'checkbox',value:'yes',full:true,hint:'仅推算截止；未知编号或原测评不一致时只能复核留历史。'}):null,
@@ -940,7 +954,9 @@ function renderPreview({token,notice:n,match:m}){
           const chosen=rows.find(a=>equalId(a.id,d.target));
           if(!window.confirm('通知建议关联「'+exact.title+'」，你选了「'+chosen?.title+'」。确认写入所选记录？'))return;
         }
+        syncReplyChoice(f);
         const overrides={};
+        if(!replyCheckbox.disabled&&replyCheckbox.checked)overrides.clear_interview_reply=true;
         if(n.assessment_completion_confirmation_required&&f.elements.assessment_completion_confirmed?.checked)overrides.assessment_completion_confirmed=true;
         if(n.assessment_confirmation_required&&f.elements.same_assessment_confirmed?.checked)overrides.same_assessment_confirmed=true;
         if(!create&&exact&&!equalId(exact.id,d.target))overrides.review_confirmed=true;
@@ -954,6 +970,14 @@ function renderPreview({token,notice:n,match:m}){
         if(create){overrides.company=d.company;overrides.title=d.title;overrides.requisition=d.requisition;}
         return mutate('/api/notice/apply',{token,application_id:create?undefined:d.target,create,overrides},r=>r.duplicate?'该通知已导入过，没有重复写入。':((r.applied===false?'通知已留存，未覆盖当前状态。':'通知已存入台账。')+(Array.isArray(r.warnings)&&r.warnings.length?'\n'+r.warnings.join('\n'):'')),r=>{currentEdit=r.application?.id||r.application_id||(create?null:d.target);});
       },'确认写入'));
+  const reviewForm=section.querySelector('form');
+  for(const key of ['target','status','interview_at','interview_reply_by']){
+    const control=reviewForm.elements[key];
+    control.addEventListener('input',()=>syncReplyChoice(reviewForm,true));
+    control.addEventListener('change',()=>syncReplyChoice(reviewForm,true));
+  }
+  syncReplyChoice(reviewForm,true);
+  return section;
 }
 const profileSections=[
   ['基本信息', [

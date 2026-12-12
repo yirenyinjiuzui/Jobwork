@@ -293,7 +293,7 @@ class Handler(BaseHTTPRequestHandler):
         if path=='/api/profile':
             return store.set_profile(d)
         if path=='/api/notice/preview':
-            from tracker import parse_eml, parse_notice, parse_eml_notice, match_application
+            from tracker import parse_eml, parse_notice, parse_eml_notice, match_application, retained_interview_reply_deadline
             mail=parse_eml(data_blob(d['eml_base64'],4*1024*1024)) if d.get('eml_base64') else {}
             draft=str(mail.get('text') or d.get('text') or '').strip()
             subject=mail.get('subject','')
@@ -345,7 +345,9 @@ class Handler(BaseHTTPRequestHandler):
                     notice['has_explicit_status']=False
                     notice['warnings'].append('无法核实对应的测评编号或通知时间，仅复核留历史，不清除待办。')
             bound={**notice,'_preview_apps':{str(a['id']):a for a in applications}}
-            return {'token':self.server.make_preview(bound),'notice':notice,'match':match}
+            return {'token':self.server.make_preview(bound),'notice':notice,'match':match,
+                'retained_reply_deadlines':{str(a['id']):deadline for a in applications
+                    if (deadline:=retained_interview_reply_deadline(notice,a))}}
         if path=='/api/notice/apply':
             token=d['token']; notice=self.server.get_preview(token)
             result=store.import_notice(notice,d.get('application_id') or None,bool(d.get('create')),d.get('overrides'))

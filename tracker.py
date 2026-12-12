@@ -732,6 +732,20 @@ def match_application(notice, applications):
             'reason': reason if len(matches) == 1 else '找到多条历史记录，必须人工选择' if matches else '无足够一致的已有记录'}
 
 
+def retained_interview_reply_deadline(notice, application):
+    """Return the previously recorded deadline only for an applicable new slot."""
+    old = application or {}
+    prior_slot, new_slot = _utc(old.get('interview_at')), _utc(notice.get('interview_at'))
+    if (old.get('status') != 'interview' or not old.get('interview_reply_by')
+            or notice.get('status') != 'interview' or not notice.get('has_explicit_status')
+            or notice.get('requires_review') or notice.get('interview_cancelled')
+            or notice.get('interview_reply_by') or not prior_slot or not new_slot
+            or prior_slot == new_slot or (notice.get('is_eml') and application_chronology(notice, old) != 'ok')
+            or not apply_notice(notice, old)['update_applied']):
+        return ''
+    return old['interview_reply_by']
+
+
 def apply_notice(notice, application_or_none):
     """Reconcile a confirmed notice without losing history or regressing state."""
     out = dict(application_or_none or {})
