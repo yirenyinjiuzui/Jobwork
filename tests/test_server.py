@@ -146,6 +146,62 @@ class API(unittest.TestCase):
         history=self.get(f'/api/history?id={app["id"]}')
         self.assertEqual([x['applied'] for x in history],[0,1])
 
+    def test_changed_interview_slot_requires_explicit_confirmation_to_clear_old_reply(self):
+        identity=dict(company='Fictional Harbor',title='Test Intern',requisition='ROUND-30')
+        app=self.post('/api/application',dict(**identity,status='submitted'))['application']
+        other=self.post('/api/application',dict(company='Fictional Hill',title='QA',status='interview',
+            interview_at='2026-12-04 13:00',interview_reply_by='2026-12-03'))['application']
+
+        def preview(text, received):
+            return self.post('/api/notice/preview',dict(**identity,received_at=received,text=text))
+
+        def confirm(review, clear=False, expect=None, overrides=None):
+            return self.post('/api/notice/apply',dict(token=review['token'],application_id=app['id'],
+                overrides={**(overrides or {}), 'clear_interview_reply':clear}),expect=expect)
+
+        first=preview('Interview invitation. Date/Time: 2026-12-02 14:00 HKT. Please reply by 2026-12-01 18:00 HKT.','2026-11-30T08:00+08:00')
+        original=confirm(first)['application']
+        old_reply='2026-12-01T18:00+08:00'
+        self.assertEqual(original['interview_reply_by'],old_reply)
+        same=preview('Interview invitation. Date/Time: 2026-12-02T06:00Z.','2026-12-01T08:00+08:00')
+        self.assertNotIn(str(app['id']),same['retained_reply_deadlines'])
+        confirm(same,True,400)
+        cases=[
+            ('Interview rescheduled. Date/Time: 2026-12-07 14:00 HKT.','2026-11-29T08:00+08:00'),
+            ('Your interview has been cancelled.','2026-12-03T09:00+08:00'),
+            ('Interview rescheduled. Date/Time: 2026-12-07 14:00 HKT. Please reply by 2026-12-06 18:00 HKT.','2026-12-03T09:00+08:00'),
+        ]
+        for body,sent in cases:
+            with self.subTest(body=body,sent=sent):
+                blocked=preview(body,sent)
+                self.assertNotIn(str(app['id']),blocked['retained_reply_deadlines'])
+                confirm(blocked,True,400)
+        later='Interview invitation for the second round. Date/Time: 2026-12-07 14:00 HKT.'
+        second=preview(later,'2026-12-03T10:00+08:00')
+        self.assertEqual(second['retained_reply_deadlines'][str(app['id'])],old_reply)
+        self.post('/api/notice/apply',dict(token=second['token'],overrides={'clear_interview_reply':True}),expect=400)
+        self.assertEqual(confirm(second)['application']['interview_reply_by'],old_reply)
+        def calendar():
+            with urlopen(self.url+f'/api/calendar?id={app["id"]}',timeout=4) as r:
+                return r.read().decode('utf-8')
+        self.assertIn('面试回复截止',calendar())
+        newer=preview('Interview rescheduled. Date/Time: 2026-12-09 14:00 HKT.','2026-12-04T10:00+08:00')
+        confirm(newer,True,400,dict(interview_reply_by='2026-12-08'))
+        self.post('/api/application',dict(id=app['id'],interview_reply_by='2026-12-08'))
+        confirm(newer,True,400)
+        newer=preview('Interview rescheduled. Date/Time: 2026-12-09 14:00 HKT.','2026-12-04T10:00+08:00')
+        self.assertEqual(newer['retained_reply_deadlines'][str(app['id'])],'2026-12-08')
+        result=confirm(newer,True)['application']
+        self.assertEqual(result['interview_at'],'2026-12-09T14:00+08:00')
+        self.assertEqual(result['interview_reply_by'],'')
+        self.assertNotIn('interview_reply_by',result['date_precision'])
+        self.assertNotIn('面试回复截止',calendar())
+        history=self.get(f'/api/history?id={app["id"]}')
+        self.assertEqual(len(history),3)
+        self.assertIn(old_reply,history[-1]['notes'])
+        self.assertIn('手动清除',history[0]['notes'])
+        self.assertEqual(next(a for a in self.get('/api/state')['applications'] if a['id']==other['id'])['interview_reply_by'],'2026-12-03')
+
     def test_conflicting_timezone_preview_and_confirmation_preserve_original_slot(self):
         identity=dict(company='Fictional Zone Check',title='Software Intern',requisition='TZ16-RECHECK')
         app=self.post('/api/application',dict(**identity,status='submitted',submitted_at='2026-11-01T10:00+08:00'))['application']
