@@ -112,8 +112,12 @@ def _application_events(application, namespace, dtstamp):
         details.append('手动导出，不会自动接收改期。')
         event_key=('assessment:'+assessment_key(task['id'])) if task else field
         identity=sha256(f'{namespace}|{application.get("id")}|{event_key}'.encode()).hexdigest()[:32]
+        # RFC 5545 defaults to OPAQUE. A deadline, personal reminder, or
+        # date-only interview placeholder should remain visible without
+        # reserving time (especially a whole day) in the calendar.
+        transparency='OPAQUE' if field=='interview_at' and not whole_day else 'TRANSPARENT'
         lines+=['BEGIN:VEVENT',f'UID:{identity}@job-workbench.local',f'DTSTAMP:{dtstamp}',start,
-                'CLASS:PRIVATE',f'SUMMARY:{_escape(summary)}',f'DESCRIPTION:{_escape(chr(10).join(details))}']
+                'CLASS:PRIVATE',f'TRANSP:{transparency}',f'SUMMARY:{_escape(summary)}',f'DESCRIPTION:{_escape(chr(10).join(details))}']
         if field=='interview_at' and application.get('location'):
             lines.append(f'LOCATION:{_escape(application["location"])}')
         lines.append('END:VEVENT')
