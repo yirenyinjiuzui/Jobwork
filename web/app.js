@@ -347,9 +347,10 @@ function mainlandCandidate(loc){
 }
 let sourceHealthFilter='';
 const companyDrafts=new Map(), sourceDrafts=new Map();
-// Keep catalogue edits in this browser document, separated by entity and ID.
-function catalogueForm({record, drafts, fields, getEdit, setEdit, path, label, focusId, message}){
-  const key=String(record.id??'');
+// A numeric SQLite ID can be reused; the instance changes on recreation.
+const sourceDraftKey=source=>source.id?String(source.id)+':'+source.source_instance:'';
+// Keep catalogue edits in this browser document only.
+function catalogueForm({record, key=String(record.id??''), drafts, fields, getEdit, setEdit, path, label, focusId, message}){
   const draft=drafts.get(key);
   const exitLabel=record.id?'取消编辑':'清空'+label+'草稿';
   const clear=btn(exitLabel,()=>{
@@ -363,6 +364,7 @@ function catalogueForm({record, drafts, fields, getEdit, setEdit, path, label, f
     current=>{
       const payload=actualData(current), submittedDraft=drafts.get(key);
       if(record.id)payload.id=record.id;
+      if(record.source_instance)payload.expected_instance=record.source_instance;
       return mutate(path,payload,message,()=>{
         // If the user has started another edit, don't clear that newer draft.
         if(drafts.get(key)!==submittedDraft)return;
@@ -379,7 +381,10 @@ function catalogueForm({record, drafts, fields, getEdit, setEdit, path, label, f
 }
 function discovery(){
   const company=state.companies.find(c=>equalId(c.id,companyEdit))||{};
-  const source=state.sources.find(s=>equalId(s.id,sourceEdit))||{};
+  const liveSourceKeys=new Set(state.sources.map(sourceDraftKey));
+  for(const key of sourceDrafts.keys())if(key&&!liveSourceKeys.has(key))sourceDrafts.delete(key);
+  if(sourceEdit&&!liveSourceKeys.has(sourceEdit))sourceEdit=null;
+  const source=state.sources.find(s=>sourceDraftKey(s)===sourceEdit)||{};
   const companyForm=catalogueForm({record:company,drafts:companyDrafts,getEdit:()=>companyEdit,setEdit:value=>{companyEdit=value;},
     path:'/api/company',label:'公司',focusId:'company-name',message:'公司记录已保存。',
     fields:d=>node('div','fields',
@@ -387,7 +392,7 @@ function discovery(){
       field('company','website','公司官网',{kind:'url',value:d.website,placeholder:'https://…'}),
       field('company','career_url','招聘官网',{kind:'url',value:d.career_url,placeholder:'https://…'}),
       field('company','notes','备注',{value:d.notes,maxLength:800}))});
-  const sourceForm=catalogueForm({record:source,drafts:sourceDrafts,getEdit:()=>sourceEdit,setEdit:value=>{sourceEdit=value;},
+  const sourceForm=catalogueForm({record:source,key:sourceDraftKey(source),drafts:sourceDrafts,getEdit:()=>sourceEdit,setEdit:value=>{sourceEdit=value;},
     path:'/api/source',label:'来源',focusId:'source-company',message:'招聘来源已保存。',
     fields:d=>node('div','fields',
       field('source','company','显示的公司名称',{value:d.company,required:true}),
@@ -414,7 +419,7 @@ function discovery(){
       option.textContent=label+'（'+(option.value?counts.get(option.value)||0:candidates.length)+'）';
     }
     const matches=candidates.filter(s=>!sourceHealthFilter||healthOf(s)===sourceHealthFilter);
-    const sourceRows=matches.map(s=>row([node('strong','',s.company),' ',badge(providerLabels[s.provider]||s.provider),shortMeta(s.board,s.last_checked?'上次检查 '+niceDate(s.last_checked):'未检查'),s.last_error?paragraph(s.last_error,'meta'):null],btn('检查',()=>mutate('/api/source/check',{id:s.id},r=>checkMessage(r)),'small'),btn('编辑',()=>{sourceEdit=s.id;render();qs('#source-company')?.focus();},'small'),btn('移除',()=>{if(window.confirm('移除该招聘来源？'))return mutate('/api/source/delete',{id:s.id},'已移除来源。',()=>{sourceDrafts.delete(String(s.id));if(equalId(sourceEdit,s.id))sourceEdit=null;});},'small')));
+    const sourceRows=matches.map(s=>row([node('strong','',s.company),' ',badge(providerLabels[s.provider]||s.provider),shortMeta(s.board,s.last_checked?'上次检查 '+niceDate(s.last_checked):'未检查'),s.last_error?paragraph(s.last_error,'meta'):null],btn('检查',()=>mutate('/api/source/check',{id:s.id},r=>checkMessage(r)),'small'),btn('编辑',()=>{sourceEdit=sourceDraftKey(s);render();qs('#source-company')?.focus();},'small'),btn('移除',()=>{if(window.confirm('移除该招聘来源？'))return mutate('/api/source/delete',{id:s.id,expected_instance:s.source_instance},'已移除来源。',()=>{const key=sourceDraftKey(s);sourceDrafts.delete(key);if(sourceEdit===key)sourceEdit=null;});},'small')));
     sourceHolder.replaceChildren(shortMeta('匹配 '+matches.length+' / '+state.sources.length+' 个来源'),sourceRows.length?list(sourceRows):empty(state.sources.length?'没有匹配的招聘来源。':'添加来源后再点「检查」。'));
   };
   qs('input',companyFilter).addEventListener('input',e=>{companySearch=e.target.value;renderCompanies();});
