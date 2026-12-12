@@ -74,6 +74,42 @@ class BulkCalendarTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 export()
 
+    def test_calendar_reminders_do_not_mark_time_busy(self):
+        with TemporaryDirectory() as folder:
+            store = Store(Path(folder) / 'availability.sqlite3')
+            fixtures = [
+                ('Apply', 'saved', {'deadline': '2026-12-14'}),
+                ('Timed assessment', 'assessment', {'deadline': '2026-12-15T17:00+08:00'}),
+                ('Wait', 'waiting', {'follow_up_on': '2026-12-16'}),
+                ('Offer', 'offer', {'deadline': '2026-12-17'}),
+                ('Date only', 'interview', {'interview_at': '2026-12-18'}),
+                ('Timed interview', 'interview', {'interview_at': '2026-12-19T10:00+08:00',
+                                                 'interview_reply_by': '2026-12-18T18:00+08:00'}),
+            ]
+            for title, status, fields in fixtures:
+                store.save_application(dict(company='Fictional', title=title, status=status, **fields))
+            rows, namespace = store.calendar_rows()
+            before = store.state()['applications']
+            bulk = export_applications(rows, namespace).decode().replace('\r\n ', '')
+            events = [event.split('END:VEVENT')[0] for event in bulk.split('BEGIN:VEVENT')[1:]]
+            actual = {next(line for line in event.splitlines() if line.startswith('DTSTART')):
+                      [line for line in event.splitlines() if line.startswith('TRANSP:')]
+                      for event in events}
+            self.assertEqual(len(events), 7)
+            self.assertEqual(actual, {
+                'DTSTART;VALUE=DATE:20261214': ['TRANSP:TRANSPARENT'],
+                'DTSTART:20261215T090000Z': ['TRANSP:TRANSPARENT'],
+                'DTSTART;VALUE=DATE:20261216': ['TRANSP:TRANSPARENT'],
+                'DTSTART;VALUE=DATE:20261217': ['TRANSP:TRANSPARENT'],
+                'DTSTART;VALUE=DATE:20261218': ['TRANSP:TRANSPARENT'],
+                'DTSTART:20261218T100000Z': ['TRANSP:TRANSPARENT'],
+                'DTSTART:20261219T020000Z': ['TRANSP:OPAQUE'],
+            })
+            single = next(row for row in rows if row['title'] == 'Timed interview')
+            self.assertEqual(export_application(single, namespace).count(b'TRANSP:TRANSPARENT'), 1)
+            self.assertEqual(export_application(single, namespace).count(b'TRANSP:OPAQUE'), 1)
+            self.assertEqual(store.state()['applications'], before)
+
     def test_http_attachment_and_empty_response(self):
         with TemporaryDirectory() as folder:
             store = Store(Path(folder) / 'test.sqlite3')
