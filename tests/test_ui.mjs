@@ -909,6 +909,39 @@ async function main(){
   assert.equal(run("recordSearch('V3')({company:'Sort Fixture',title:'Morning',resume_label:'English Resume V3'})"),false);
   await click('列表');assert.deepEqual(new Set(sortedTitles()),new Set(['Morning','Evening']));
   run("statusFilter='';search='';applicationView='list';render()");
+  // The same range is applied in the visible rows, facets and CSV.
+  run("search='Sort Fixture';render()");
+  const ledgerBeforeDate=(await run("request('/api/state')")).applications;
+  const changeDate=(side,value)=>{
+    const input=byid('app-filter-submitted-'+side);
+    input.value=value;input.handlers.change({target:input});
+  };
+  byid('app-title').value='Unsaved date filter draft';
+  changeDate('from','2026-12-01');
+  changeDate('to','2026-12-01');
+  assert.deepEqual(new Set(sortedTitles()),new Set(['Morning','Evening','Date only']));
+  assert.equal(facet('all').textContent,'全部 3');
+  assert.equal(facet('waiting').textContent,'待反馈 0');
+  const dateCsv=nodes(byid('application-results')).find(n=>n.tagName==='a'&&n.textContent==='导出筛选结果 CSV（3 条）');
+  assert.equal(new URL(dateCsv.href).searchParams.get('submitted_from'),'2026-12-01');
+  const csvDateText=await (await fetch(dateCsv.href)).text();
+  assert.equal(csvDateText.trim().split(/\r?\n/).length,4);
+  assert(csvDateText.includes('Date only')&&!csvDateText.includes('Unknown'));
+  await click('看板');
+  assert.deepEqual(new Set(sortedTitles()),new Set(['Morning','Evening','Date only']));
+  changeDate('from','2026-12-02');
+  assert.equal(byid('app-filter-submitted-from').attrs['aria-invalid'],'true');
+  assert.match(byid('submission-date-feedback').textContent,/起始日期不能晚于结束日期/);
+  assert.equal(sortedTitles().length,0);
+  assert(!nodes(byid('application-results')).some(n=>n.tagName==='a'));
+  await click('清除筛选');
+  assert.equal(byid('app-filter-submitted-from').value,'');
+  assert.equal(byid('app-filter-submitted-to').value,'');
+  assert.equal(byid('app-filter-submitted-from').attrs['aria-invalid'],undefined);
+  assert.equal(document.activeElement,byid('app-filter-search'));
+  assert.equal(byid('app-title').value,'Unsaved date filter draft');
+  assert.deepEqual((await run("request('/api/state')")).applications,ledgerBeforeDate);
+  await click('列表');
   const scheduledFixtures=[];
   for(const [title,fields] of [
     ['Closed old',{status:'closed',deadline:'2026-11-01'}],
