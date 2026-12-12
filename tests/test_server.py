@@ -49,6 +49,23 @@ class API(unittest.TestCase):
             self.assertEqual(e.code,expect)
             return json.load(e)
 
+    def test_application_field_guard_preserves_other_changes_and_rejects_stale_edits(self):
+        save=lambda d,**kw:self.post('/api/application',d,**kw)
+        app=save(dict(company='Synthetic concurrent edits',title='Intern',status='interview',
+            interview_at='2026-12-10 14:00',interview_reply_by='2026-12-09'))['application']
+        id=app['id']
+        save(dict(id=id,title='Updated elsewhere',interview_reply_by='2026-12-10'))
+        merged=save(dict(id=id,next_action='Prepare locally',expected_fields={'next_action':''}))['application']
+        self.assertEqual(merged['title'],'Updated elsewhere')
+        self.assertEqual(merged['interview_reply_by'],'2026-12-10')
+        conflict=save(dict(id=id,status='closed',expected_fields={'status':'interview',
+            'interview_reply_by':'2026-12-09'}),expect=400)
+        self.assertIn('未覆盖新内容',conflict['error'])
+        save(dict(id=id,title='Stale',expected_fields={'title':'Intern'}),expect=400)
+        save(dict(id=id,status='closed',expected_fields={'status':'interview'}),expect=400)
+        still_current=next(a for a in self.get('/api/state')['applications'] if a['id']==id)
+        self.assertEqual(merged,still_current)
+
     def test_recent_confirmed_notice_index_is_bounded_and_read_only(self):
         with tempfile.TemporaryDirectory() as folder:
             store=Store(Path(folder)/'recent.sqlite3')

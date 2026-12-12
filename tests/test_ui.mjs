@@ -1238,6 +1238,30 @@ async function main(){
   assert.equal(run(`state.applications.find(a=>a.id===${follow.id}).deadline`),'2030-12-15');
   assert(!run(`state.today.some(a=>a.id===${follow.id})`));
   assert(!nodes(byid('editor-calendar')).some(n=>n.tagName==='a'&&n.href?.endsWith('/api/calendar?id='+follow.id)));
+  const parallel=(await run("request('/api/application',{company:'Fictional two tabs',title:'First title',status:'interview',interview_reply_by:'2026-12-09'})")).application;
+  const editParallel=async()=>{
+    await run('refresh()');run(`goTrack(state.applications.find(a=>a.id===${parallel.id}))`);
+  };
+  const parallelRow=async()=> (await run("request('/api/state')")).applications.find(a=>a.id===parallel.id);
+  const saveElsewhere=fields=>run(`request('/api/application',${JSON.stringify({id:parallel.id,...fields})})`);
+  await editParallel();
+  byid('app-next_action').value='Prepare synthetic notes';
+  await saveElsewhere({title:'Second tab title',interview_reply_by:'2026-12-10'});
+  await submit('app-next_action');
+  const combined=await parallelRow();
+  assert.equal(combined.title,'Second tab title');
+  assert.equal(combined.interview_reply_by,'2026-12-10');
+  assert.equal(combined.next_action,'Prepare synthetic notes');
+  byid('app-title').value='My unsubmitted title';
+  await saveElsewhere({title:'Newest title'});
+  await submit('app-title');
+  assert(byid('errors').textContent.includes('未覆盖新内容'));
+  assert.equal(byid('app-title').value,'My unsubmitted title');
+  assert.equal((await parallelRow()).title,'Newest title');
+  await editParallel();
+  await submit('app-title');
+  assert(byid('status').textContent.includes('没有需要保存'));
+  console.log('CONCURRENT APP EDITOR PASS: unrelated updates survive, competing updates are blocked without discarding the current draft.');
   console.log('UI+HTTP smoke passed: tabs, demo baseline and notification, filter/save, create, preview only until explicit confirmation, history, profile, resume label, draft review and fragment removal, board status change, actual calendar download, safe URL rejection.');
 }
 try{
