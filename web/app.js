@@ -841,15 +841,26 @@ function applicationBoard(applications,matchingApplications,renderResults,syncEd
         const r=await request('/api/application',{id:a.id,status:next,
           expected_fields:{status:a.status,interview_reply_by:plain(a.interview_reply_by)}});
         const updated=r.application;
-        const latest=await request('/api/state');
-        state={...emptyState(),...latest};
+        let refreshed=false;
+        try{
+          const latest=await request('/api/state');
+          if(!Array.isArray(latest?.applications))throw new Error('台账列表不可用');
+          state={...emptyState(),...latest};
+          refreshed=true;
+        }catch{
+          // The status write was confirmed. A failed secondary read must not
+          // impersonate a failed write or discard the rest of the visible ledger.
+          state.applications=state.applications
+            .map(row=>equalId(row.id,updated.id)?{...row,...updated}:row)
+            .sort((left,right)=>right.updated_at.localeCompare(left.updated_at)||right.id-left.id);
+        }
         if(tab==='tracking'){
           // Keep unsaved edits in the full editor intact.
           if(equalId(currentEdit,a.id))syncEditorFromBoard(a,updated);
           renderResults();
           (qs('#board-'+a.id+'-status')||qs('#app-filter-status'))?.focus({preventScroll:true});
         }
-        announce('已将「'+a.title+'」更新为'+statusName(next)+'。');
+        announce('已将「'+a.title+'」更新为'+statusName(updated.status)+(refreshed?'。':'；其他记录暂未刷新。'));
       },'small');
       update.disabled=true;
       select.addEventListener('change',()=>{update.disabled=select.value===a.status;});
