@@ -614,6 +614,13 @@ function tracking(){
   for(const input of [from,to])input.setAttribute('aria-describedby',dateMessage.id);
   const sortField=field('app-filter','sort','显示排序',{kind:'select',value:applicationSort,options:[['updated','最近更新'],['submitted-desc','投递时间：新到旧'],['submitted-asc','投递时间：旧到新'],['schedule-asc','最早日程：早到晚']]});
   const holder=node('div');holder.id='application-results';holder.tabIndex=-1;
+  const bulkCalendarActions=node('div');
+  function syncBulkCalendar(){
+    const available=state.applications.some(hasCalendarDates);
+    if(available===Boolean(bulkCalendarActions.children.length))return;
+    bulkCalendarActions.replaceChildren(...(available?[node('div','actions',bulkCalendarLink(),
+      paragraph('包含全部仍有日程的记录（含过去日期），不受列表筛选影响；仅下载，不自动同步。','subtle'))]:[]));
+  }
   // Facets show all keyword/type/date matches (including hidden pages), ignoring the
   // current status filter so users can jump directly to another stage.
   const facets=[['','全部'],...Object.entries(statusLabels)].map(([status,label])=>{
@@ -643,6 +650,7 @@ function tracking(){
       button.textContent=label+' '+(status?counts.get(status)||0:candidates.length);
       button.setAttribute('aria-pressed',String(status===statusFilter));
     }
+    syncBulkCalendar();
     renderApplications(holder,revealFrom,candidates,renderResults,syncEditorFromBoard);
   };
   const switches=['list','board'].map(view=>{
@@ -729,7 +737,7 @@ function tracking(){
   return [head('工作台 / 03','投递追踪','区分每个岗位的状态，改期和延期留在同一条时间线。',[btn('+ 新增记录',()=>{currentEdit=null;render();qs('#editor')?.scrollIntoView();qs('#app-company')?.focus({preventScroll:true});},'primary'),link('导出全部投递 CSV','/api/export','btn')]),
     node('div','grid stack',editor,noticeCard(a)),
     card('跨岗位通知回顾',recentNoticeHistory()),
-    card('全部投递',node('div','inline',searchField,filterField,typeField,sortField,viewPicker,clearFilters),node('div','inline',fromField,toField),dateMessage,paragraph('按关键词、岗位类型和日期统计各状态（含未展开记录），点击状态快速切换。','subtle'),facetGroup,state.applications.some(hasCalendarDates)?node('div','actions',bulkCalendarLink(),paragraph('包含全部仍有日程的记录（含过去日期），不受列表筛选影响；仅下载，不自动同步。','subtle')):null,holder)];
+    card('全部投递',node('div','inline',searchField,filterField,typeField,sortField,viewPicker,clearFilters),node('div','inline',fromField,toField),dateMessage,paragraph('按关键词、岗位类型和日期统计各状态（含未展开记录），点击状态快速切换。','subtle'),facetGroup,bulkCalendarActions,holder)];
 }
 // Use only dates relevant to the current stage, matching calendar scope.
 function earliestScheduleDate(a){

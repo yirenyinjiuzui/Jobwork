@@ -1564,6 +1564,41 @@ try{
   assert(getResults().includes('匹配 2 个岗位'),'reset works with blocked session storage');
   console.log('CATALOGUE RESET PASS: combined filters reset, sort and unsaved entry preserved, no writes, reload and blocked storage.');
   console.log('CATALOGUE RELOAD PASS: linked/unlinked/all selections restored across fresh JS contexts; storage-disabled mode stays usable.');
+
+  // Switching the only dated record into or out of an active stage in the
+  // board must update bulk downloads without discarding the full editor.
+  for(const id of run('state.applications.filter(hasCalendarDates).map(a=>a.id)')){
+    await run(`request('/api/application',{id:${id},status:'closed'})`);
+  }
+  const soloCalendar=(await run("request('/api/application',{company:'Fictional Solo Calendar',title:'Practice Role',status:'waiting',interview_at:'2027-02-03T10:00+08:00'})")).application;
+  await run('refresh()');
+  run(`currentEdit=${soloCalendar.id};applicationView='board';setTab('tracking')`);
+  const bulkLink=()=>nodes(root).find(n=>n.tagName==='a'&&n.href?.endsWith('/api/calendar/all'));
+  const calendarEditor=byid('app-title');
+  calendarEditor.value='Unsaved title stays';
+  const boardCalendarStage=async value=>{
+    const select=byid('board-'+soloCalendar.id+'-status');
+    select.value=value;select.handlers.change();
+    const card=byid('application-row-'+soloCalendar.id);
+    await nodes(card).find(n=>n.tagName==='button'&&n.textContent==='保存状态').handlers.click();
+  };
+  assert(!bulkLink(),'waiting with no follow-up has no exportable dates');
+  await boardCalendarStage('interview');
+  assert(bulkLink(),'first scheduled interview makes bulk export available without reloading');
+  const sameBulkLink=bulkLink();
+  const exported=await fetch(sameBulkLink.href);
+  assert.equal(exported.status,200);
+  assert.match(await exported.text(),/DTSTART:20270203T020000Z/);
+  const calendarSearch=byid('app-filter-search');
+  calendarSearch.value='Not a matching record';calendarSearch.handlers.input({target:calendarSearch});
+  assert.equal(bulkLink(),sameBulkLink,'the bulk link is unaffected by matching results');
+  calendarSearch.value='';calendarSearch.handlers.input({target:calendarSearch});
+  await boardCalendarStage('waiting');
+  assert(!bulkLink(),'bulk link is removed when there are no longer any calendar events');
+  assert.equal(byid('app-title'),calendarEditor);
+  assert.equal(calendarEditor.value,'Unsaved title stays');
+  assert.equal(await (await fetch(host+'/api/calendar/all')).status,400);
+  console.log('BULK CALENDAR BOARD PASS: available after first dated state, hidden after last, independent of filters, editor preserved.');
 }finally{
   server.kill();
   await exited;
