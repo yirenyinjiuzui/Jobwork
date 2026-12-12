@@ -809,6 +809,29 @@ async function main(){
   assert.equal(byid('review-interview_at').value,'2026-12-03 18:00');
   await submit('review-status');assert.equal((await tzCurrent()).interview_at,'2026-12-03T18:00+08:00');
   console.log('CONFLICTING TIMEZONE UI PASS: warning and blank preview, old slot retained after confirm, valid single offset/Z still confirm.');
+  await tzPreview('Interview rescheduled. Date/Time: 2026-12-05 14:00 HKT. Please reply by 2026-12-04 18:00 HKT.','2026-12-04 08:00');
+  await submit('review-status');
+  await tzPreview('Interview invitation for the second round. Date/Time: 2026-12-07 15:00 HKT.','2026-12-05 10:00');
+  const choice=byid('review-clear_interview_reply');
+  assert.equal(choice.disabled,false);
+  assert.equal(choice.checked,false);
+  assert(byid('review-retained-reply').textContent.includes('2026-12-04 18:00'));
+  choice.checked=true;
+  const target=byid('review-target');
+  target.value='__new';target.handlers.change();
+  assert.equal(choice.disabled,true);assert.equal(choice.checked,false);
+  target.value=String(tzApp.id);target.handlers.change();
+  assert.equal(choice.disabled,false);assert.equal(choice.checked,false);
+  const newReply=byid('review-interview_reply_by');
+  choice.checked=true;
+  newReply.value='2026-12-06';newReply.handlers.input();
+  assert.equal(choice.disabled,true);assert.equal(choice.checked,false);
+  newReply.value='';newReply.handlers.input();
+  assert.equal(choice.disabled,false);assert.equal(choice.checked,false);
+  choice.checked=true;await submit('review-status');
+  assert.equal((await tzCurrent()).interview_at,'2026-12-07T15:00+08:00');
+  assert.equal((await tzCurrent()).interview_reply_by,'');
+  console.log('REPLY DEADLINE REVIEW PASS: target and typed deadline changes reset confirmation; checked choice clears only the old reply deadline.');
   // Actual submission order must not be changed by subsequent edits or recording time.
   const sortedFixtures=[];
   for(const [title,submitted_at,status] of [

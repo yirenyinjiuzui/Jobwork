@@ -595,9 +595,11 @@ class Store:
             return {'events':rows[:50],'has_more':len(rows)>50}
 
     def import_notice(self, notice, id=None, create=False, overrides=None):
-        from tracker import apply_notice, match_application, application_chronology, _utc
+        from tracker import apply_notice, match_application, application_chronology, retained_interview_reply_deadline, _utc
         import assessment_tasks as tasks_api
         overrides=overrides or {}
+        clear_reply=overrides.get('clear_interview_reply') is True
+        explicit_target=id is not None and not create
         if notice.get('requires_review') and overrides.get('review_confirmed') is not True:
             raise ValueError('邮件证据不明确或冲突，请先勾选已复核并选择对应岗位；不会默认覆盖。')
         with self.connect(True) as db:
@@ -655,6 +657,10 @@ class Store:
                 base['warnings']=list(base.get('warnings',[]))+['测评身份/发送时间未确认，仅记录历史，不改截止时间。']
 
             safe={k:v for k,v in overrides.items() if k in APP_FIELDS[:-2] and k not in ('resume_label','submitted_at','follow_up_on')}
+            if clear_reply and (not explicit_target or '_preview_apps' not in notice
+                    or {'status','interview_at','interview_reply_by'} & safe.keys()
+                    or not retained_interview_reply_deadline(notice,old)):
+                raise ValueError('当前预览不能清除旧面试回复期限，请重新预览，或在投递详情中手动编辑。')
             if 'status' in safe and safe['status'] not in STATUS:
                 raise ValueError('请选择有效的流程状态。')
             base.update(safe)
@@ -685,6 +691,9 @@ class Store:
             elif applied:
                 # The user can explicitly correct rank-independent fields.
                 merged.update(safe)
+                if clear_reply:
+                    merged['interview_reply_by']=''
+                    merged['date_precision'].pop('interview_reply_by',None)
             if applied and task_event and not base.get('review_only'):
                 task={'id':notice['assessment_id'],'completed':bool(receipt),
                     'deadline':task.get('deadline','') if receipt and task else base.get('deadline',''),
@@ -728,7 +737,8 @@ class Store:
             label='识别状态：'+str(history_status or '待核实')
             times='；'.join(f'{name} {base[k]}' for k,name in (('deadline','截止'),('interview_at','面试'),('interview_reply_by','面试回复期限')) if base.get(k))
             evidence=['证据 '+e['source']+' / '+e['field']+'：'+e['quote'] for e in notice.get('evidence',[])][:12]
-            msg=('；'.join(x for x in (label,times,*warnings,*evidence) if x))[:6000]
+            change='复核时手动清除了旧面试回复期限：'+old['interview_reply_by'] if applied and clear_reply else ''
+            msg=('；'.join(x for x in (label,times,change,*warnings,*evidence) if x))[:6000]
             sent_precision=base.get('sent_precision')
             if not base.get('received_at') or sent_precision not in ('date','exact'):
                 sent_precision='unknown'
