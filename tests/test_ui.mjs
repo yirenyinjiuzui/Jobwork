@@ -773,6 +773,58 @@ async function main(){
   assert(precisionRows[1].textContent.includes('BETA')&&precisionRows[1].textContent.includes('通知 2026-12-09（未注明时刻）'));
   assert(!precisionRows[1].textContent.includes('通知 2026/12/09 00:00'));
   assert.deepEqual(await run(`request('/api/history?id=${precisionApp.id}')`),savedPrecision);
+  // A different tab can confirm another notice while the first tab still has
+  // an open, sorted timeline and unsaved changes in the application editor.
+  byid('app-title').value='Keep unsaved title through timeline refresh';
+  const laterNotice=await run(`request('/api/notice/preview',${JSON.stringify({
+    text:'Your application for Intern was submitted. Thank you for applying. Reference: GAMMA',
+    company:precisionApp.company,title:precisionApp.title,requisition:precisionApp.requisition,received_at:'2026-12-08 15:00'
+  })})`);
+  await run(`request('/api/notice/apply',${JSON.stringify({token:laterNotice.token,application_id:precisionApp.id})})`);
+  const updatedPrecision=await run(`request('/api/history?id=${precisionApp.id}')`);
+  assert.equal(updatedPrecision.length,3,'the independent writer appended a confirmed notice');
+  assert(!precisionBox.textContent.includes('GAMMA'));
+  const refreshTimeline=nodes(precisionBox).find(n=>n.tagName==='button'&&n.textContent==='刷新时间线');
+  assert(refreshTimeline,'the open timeline needs a refresh action rather than discarding the application draft');
+  refreshTimeline.focus();
+  run(`globalThis.timelineFetch=fetch;
+    globalThis.timelineCalls=0;
+    globalThis.fetch=(p,i)=>p==='/api/history?id=${precisionApp.id}'
+      ?(timelineCalls++,Promise.resolve({ok:false,status:503,json:async()=>({error:'Synthetic timeline 503'})}))
+      :timelineFetch(p,i)`);
+  await Promise.all([refreshTimeline.handlers.click(),refreshTimeline.handlers.click()]);
+  assert.equal(run('timelineCalls'),1,'overlapping refreshes request the timeline only once');
+  assert.equal(refreshTimeline.textContent,'重试读取');
+  assert(precisionBox.textContent.includes('Synthetic timeline 503'));
+  assert(precisionBox.textContent.includes('ALPHA')&&precisionBox.textContent.includes('BETA'),'last successful list stays visible on a failed refresh');
+  assert(!precisionBox.textContent.includes('GAMMA'));
+  assert.equal(document.activeElement,refreshTimeline);
+  run('globalThis.fetch=timelineFetch');
+  await refreshTimeline.handlers.click();
+  assert.equal(refreshTimeline.textContent,'刷新时间线');
+  assert.equal(document.activeElement,refreshTimeline);
+  assert.equal(byid('history-order'),precisionOrder);
+  assert.equal(precisionOrder.value,'sent');
+  assert.deepEqual(nodes(precisionBox).filter(n=>n.id?.startsWith('history-event-')).map(n=>Number(n.id.slice(14))),
+    [savedPrecision[1].id,savedPrecision[0].id,updatedPrecision[0].id]);
+  assert(precisionBox.textContent.includes('GAMMA'));
+  assert.equal(byid('app-title').value,'Keep unsaved title through timeline refresh');
+  assert.deepEqual(await run(`request('/api/history?id=${precisionApp.id}')`),updatedPrecision);
+  const emptyHistoryApp=(await run("request('/api/application',{company:'Fictional Empty History',title:'Engineer',requisition:'EH-1',status:'submitted'})")).application;
+  await run('refresh()');run(`currentEdit=${emptyHistoryApp.id};setTab('tracking');render()`);
+  const emptyBox=nodes(root).find(e=>e.tagName==='details'&&e.children[0]?.textContent==='查看时间线');
+  emptyBox.open=true;await emptyBox.handlers.toggle();
+  assert(emptyBox.textContent.includes('还没有已确认的导入通知。'));
+  const inauguralNotice=await run(`request('/api/notice/preview',${JSON.stringify({
+    text:'Your application for Engineer was submitted. Thank you for applying. Reference: FIRST NOTICE',
+    company:emptyHistoryApp.company,title:emptyHistoryApp.title,requisition:emptyHistoryApp.requisition,received_at:'2026-12-08 16:00'
+  })})`);
+  await run(`request('/api/notice/apply',${JSON.stringify({token:inauguralNotice.token,application_id:emptyHistoryApp.id})})`);
+  await nodes(emptyBox).find(n=>n.tagName==='button'&&n.textContent==='刷新时间线').handlers.click();
+  assert(emptyBox.textContent.includes('FIRST NOTICE'));
+  assert(!emptyBox.textContent.includes('还没有已确认的导入通知。'));
+  assert.equal(byid('history-order').value,'imported');
+  console.log('HISTORY REFRESH PASS: isolated same-job imports, sorted refresh, empty to first result, failed retry keeps list, focus, unsaved title, and no writes.');
   console.log('HISTORY ORDER PASS: import and notice chronology can be reviewed without changing stored history.');
   console.log('CORE LOOP PASS: new offline job -> confirmed application -> practice preview/explicit fill/no submit -> same application invitation/two confirmed 48h extensions/interview; original evidence, dedup, old order and unknown/different assessment protected. DOM simulated; HTTP/SQLite real.');
   const ackApp=(await run("request('/api/application',{company:'Fictional UI Receipt',title:'Test Developer',requisition:'ACK-UI',status:'assessment',deadline:'2026-12-01T10:00+08:00',next_action:'Keep original assessment'})")).application;
