@@ -605,7 +605,7 @@ function tracking(){
       button.textContent=label+' '+(status?counts.get(status)||0:candidates.length);
       button.setAttribute('aria-pressed',String(status===statusFilter));
     }
-    renderApplications(holder,revealFrom,candidates,renderResults);
+    renderApplications(holder,revealFrom,candidates,renderResults,syncEditorFromBoard);
   };
   const switches=['list','board'].map(view=>{
     const b=btn(view==='list'?'列表':'看板',()=>{
@@ -638,8 +638,8 @@ function tracking(){
   const resumeExamples=[state.profile?.resume_zh,state.profile?.resume_en].filter(Boolean)
     .map(x=>String(x).split(/[\\/]/).filter(Boolean).slice(-1)[0]).filter(Boolean);
   const editorCalendar=node('div','calendar-action',calendarContents(a));editorCalendar.id='editor-calendar';
-  const editor=card(a.id?'编辑投递记录':'记录一笔投递',
-    form(node('div','fields',
+  const editorFields={};
+  const editorForm=form(node('div','fields',
       field('app','company','公司',{value:a.company,required:true}),
       field('app','title','岗位名称',{value:a.title,required:true}),
       field('app','requisition','岗位编号',{value:a.requisition}),
@@ -657,17 +657,36 @@ function tracking(){
       f=>{
         const d=actualData(f);
         if(a.id){
-          d.id=a.id;
-          const saved=state.applications.find(row=>equalId(row.id,a.id))||a;
-          for(const k of ['deadline','interview_at','interview_reply_by','submitted_at','follow_up_on']){
-            if(d[k]===fieldDate(saved[k]))delete d[k];
+          const expected={};
+          for(const k of Object.keys(editorFields)){
+            if(d[k]===editorFields[k].display)delete d[k];
+            else expected[k]=editorFields[k].stored;
           }
+          if(!Object.keys(expected).length){announce('没有需要保存的改动。');return;}
+          // Status and reply deadline are coupled when an interview ends.
+          if(Object.hasOwn(expected,'status')||Object.hasOwn(expected,'interview_reply_by')){
+            expected.status=editorFields.status.stored;
+            expected.interview_reply_by=editorFields.interview_reply_by.stored;
+          }
+          d.id=a.id;d.expected_fields=expected;
         }
         return mutate('/api/application',d,'投递记录已保存。',r=>{currentEdit=r.application?.id||r.id||a.id||null;});
       },a.id?'保存修改':'添加记录',
-      a.id?[btn('切换到新增',()=>{currentEdit=null;render();qs('#app-company')?.focus();})]:[]),
-    editorCalendar,
-    a.id?historyDetails(a):null);
+      a.id?[btn('切换到新增',()=>{currentEdit=null;render();qs('#app-company')?.focus();})]:[]);
+  if(a.id)for(const [key,display] of Object.entries(actualData(editorForm))){
+    editorFields[key]={display,stored:plain(a[key])};
+  }
+  function syncEditorFromBoard(before, after){
+    if(!after||!equalId(a.id,before.id))return;
+    for(const key of ['status','interview_reply_by']){
+      const control=editorForm.elements[key], original=editorFields[key];
+      if(!original||control.value.trim()!==original.display||original.stored!==plain(before[key]))continue;
+      control.value=key==='interview_reply_by'?fieldDate(after[key]):after[key];
+      editorFields[key]={display:control.value.trim(),stored:plain(after[key])};
+    }
+    editorCalendar.replaceChildren(...calendarContents(after));
+  }
+  const editor=card(a.id?'编辑投递记录':'记录一笔投递',editorForm,editorCalendar,a.id?historyDetails(a):null);
   editor.id='editor';
   return [head('工作台 / 03','投递追踪','区分每个岗位的状态，改期和延期留在同一条时间线。',[btn('+ 新增记录',()=>{currentEdit=null;render();qs('#editor')?.scrollIntoView();qs('#app-company')?.focus({preventScroll:true});},'primary'),link('导出全部投递 CSV','/api/export','btn')]),
     node('div','grid stack',editor,noticeCard(a)),
@@ -713,7 +732,7 @@ function applicationCandidates(){
       return day&&(!submittedFrom||day>=submittedFrom)&&(!submittedTo||day<=submittedTo);
     });
 }
-function renderApplications(target,revealFrom,candidates,renderResults){
+function renderApplications(target,revealFrom,candidates,renderResults,syncEditorFromBoard){
   const rows=sortApplications(candidates.filter(a=>!statusFilter||a.status===statusFilter));
   const visible=rows.slice(0,applicationLimit);
   target.replaceChildren(shortMeta('匹配 '+rows.length+' 条记录'+(visible.length<rows.length?' · 已显示 '+visible.length+' 条':'')));
@@ -732,7 +751,7 @@ function renderApplications(target,revealFrom,candidates,renderResults){
     if(filteredCalendar)filteredCalendar.title='仅包含匹配投递的现有日程；重复导入可能产生重复日程';
     target.append(node('div','actions',exportLink,filteredCalendar,paragraph('包含全部匹配记录，不限当前显示数量；显示排序不改变导出顺序。'+(calendarCount?' 筛选日程仅包含匹配投递中可导出的日程（含过去日期），不自动同步。':''),'subtle')));
   }
-  if(applicationView==='board')target.append(applicationBoard(visible,rows,renderResults));
+  if(applicationView==='board')target.append(applicationBoard(visible,rows,renderResults,syncEditorFromBoard));
   else target.append(list(visible.map(a=>{const item=row([node('strong','',a.title),' ',badge(statusName(a.status),a.status),
     shortMeta(a.company,a.location,a.requisition?'编号 '+a.requisition:null,a.resume_label?'简历 '+a.resume_label:null),
     a.assessment_tasks?.length?details('各测评状态',list(a.assessment_tasks.map(t=>paragraph(t.id+'：'+(t.completed?'已完成，等待结果':'待完成')+(t.deadline?' · '+t.deadline+' · '+(t.precision==='estimated'?'估算':'原记录时间'):''),'meta')))):null,
@@ -758,7 +777,7 @@ function renderApplications(target,revealFrom,candidates,renderResults){
 function editApplicationButton(a){
   return btn('查看／修改',()=>{currentEdit=a.id;render();qs('#editor')?.scrollIntoView();qs('#app-company')?.focus({preventScroll:true});},'small');
 }
-function applicationBoard(applications,matchingApplications,renderResults){
+function applicationBoard(applications,matchingApplications,renderResults,syncEditorFromBoard){
   const groups=Object.entries(statusLabels).filter(([k])=>!statusFilter||statusFilter===k);
   const totals=new Map();
   for(const a of matchingApplications)totals.set(a.status,(totals.get(a.status)||0)+1);
@@ -773,19 +792,14 @@ function applicationBoard(applications,matchingApplications,renderResults){
       const update=btn('保存状态',async ()=>{
         const next=select.value;
         if(!Object.hasOwn(statusLabels,next)||next===a.status)return;
-        const r=await request('/api/application',{id:a.id,status:next});
+        const r=await request('/api/application',{id:a.id,status:next,
+          expected_fields:{status:a.status,interview_reply_by:plain(a.interview_reply_by)}});
         const updated=r.application;
         const latest=await request('/api/state');
         state={...emptyState(),...latest};
         if(tab==='tracking'){
           // Keep unsaved edits in the full editor intact.
-          if(equalId(currentEdit,a.id)){
-            const statusSelect=qs('#app-status');
-            if(statusSelect?.value===a.status)statusSelect.value=updated?.status||next;
-            const reply=qs('#app-interview_reply_by');
-            if(updated&&reply?.value===fieldDate(a.interview_reply_by))reply.value=fieldDate(updated.interview_reply_by);
-            qs('#editor-calendar')?.replaceChildren(...calendarContents(updated||{...a,status:next}));
-          }
+          if(equalId(currentEdit,a.id))syncEditorFromBoard(a,updated);
           renderResults();
           (qs('#board-'+a.id+'-status')||qs('#app-filter-status'))?.focus({preventScroll:true});
         }
