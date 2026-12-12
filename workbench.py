@@ -442,12 +442,18 @@ class Store:
         stored=db.execute('SELECT value FROM settings WHERE key=?',('source_check:'+str(src['id']),)).fetchone()
         return row if row and stored and stored[0]==token else None
 
-    def check_sources(self, id=None, *, include_demo=True):
+    def check_sources(self, id=None, *, include_demo=True, expected_instance=None):
         from discovery import fetch_jobs, detect_changes, DiscoveryError
         with self.connect() as db:
             if id is not None:
-                sources=self.rows(db,self._SOURCE_SNAPSHOT+' WHERE s.id=?',(int(id),))
+                where, params=' WHERE s.id=?', (int(id),)
+                if expected_instance is not None:
+                    where+=' AND i.value=?'
+                    params+=(expected_instance,)
+                sources=self.rows(db,self._SOURCE_SNAPSHOT+where,params)
                 if not sources:
+                    if expected_instance is not None:
+                        raise ValueError('招聘来源已删除或重建，未检查。请刷新后再检查当前来源。')
                     raise ValueError('找不到该招聘来源')
             else:
                 where=' WHERE s.enabled=1'+("" if include_demo else " AND s.provider!='demo'")
