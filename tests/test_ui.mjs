@@ -283,8 +283,21 @@ async function main(){
   assert.equal((await run("request('/api/state')")).applications.find(a=>a.id===current.id).status,'interview');
   const priorInterviewCount=Number(byid('app-facet-interview').textContent.split(' ').at(-1));
   const priorWaitingCount=Number(byid('app-facet-waiting').textContent.split(' ').at(-1));
+  run("globalThis.beforeBoardFetch=fetch;globalThis.fetch=(p,i)=>p==='/api/application'&&i.method==='POST'?Promise.resolve({ok:false,status:503,json:async()=>({error:'Synthetic write unavailable'})}):beforeBoardFetch(p,i)");
   await button.handlers.click();
+  run("globalThis.fetch=beforeBoardFetch");
+  assert.match(byid('errors').textContent,/Synthetic write unavailable/);
+  assert(!byid('status').textContent,'a rejected write must not be reported as saved');
+  assert.equal((await run("request('/api/state')")).applications.find(a=>a.id===current.id).status,'interview');
+  // The write succeeds against real SQLite; only the subsequent read is unavailable.
+  run("globalThis.beforeBoardFetch=fetch; globalThis.fetch=(p,i)=>p==='/api/state'?Promise.resolve({ok:false,status:503,json:async()=>({error:'Synthetic state unavailable'})}):beforeBoardFetch(p,i)");
+  await button.handlers.click();
+  run("globalThis.fetch=beforeBoardFetch");
   assert.equal((await run("request('/api/state')")).applications.find(a=>a.id===current.id).status,'waiting');
+  assert.match(byid('status').textContent,/更新为待反馈.*其他记录暂未刷新/);
+  assert(!byid('errors').textContent,'an already committed change must not be announced as a failed save');
+  assert.equal(byid('board-'+current.id+'-status').value,'waiting');
+  assert.equal(byid('app-status').value,'waiting');
   assert.equal(Number(byid('app-facet-interview').textContent.split(' ').at(-1)),priorInterviewCount-1);
   assert.equal(Number(byid('app-facet-waiting').textContent.split(' ').at(-1)),priorWaitingCount+1);
   assert.equal(byid('app-title').value,'Unsaved fixture draft');
