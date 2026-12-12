@@ -309,7 +309,7 @@ class Handler(BaseHTTPRequestHandler):
         if path=='/api/job/confirm-closed':
             return store.confirm_job_closed(d)
         if path=='/api/source/delete':
-            store.delete_source(d['id'])
+            store.delete_source(d['id'],d.get('expected_instance'))
             return {}
         if path=='/api/job':
             return {'job':store.save_job(d)}

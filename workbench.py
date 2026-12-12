@@ -318,6 +318,7 @@ class Store:
         vals=validate_source(data)
         with self.connect(True) as db:
             if data.get('id'):
+                self._require_source_instance(db,data['id'],data.get('expected_instance'))
                 old=self.record(db,'sources',data['id'])
                 id=old['id']
                 if (old['provider'],old['board']) != (vals['provider'],vals['board']):
@@ -344,8 +345,15 @@ class Store:
         db.execute('DELETE FROM settings WHERE key IN (?,?,?,?)',
                    (f'demo_phase_{id}',f'source_check:{id}',f'source_review:{id}',f'source_instance:{id}'))
 
-    def delete_source(self,id):
+    @classmethod
+    def _require_source_instance(cls,db,id,expected):
+        if expected is not None and not db.execute(cls._SOURCE_SNAPSHOT+' WHERE s.id=? AND i.value=?',
+                (int(id),expected)).fetchone():
+            raise ValueError('招聘来源已删除或重建，未写入。请刷新后编辑当前来源。')
+
+    def delete_source(self,id,expected_instance=None):
         with self.connect(True) as db:
+            self._require_source_instance(db,id,expected_instance)
             self.record(db,'sources',id)
             db.execute('DELETE FROM sources WHERE id=?',(int(id),))
             # SQLite can reuse the deleted source's numeric ID. Invalidate any
@@ -824,7 +832,7 @@ class Store:
             unread_count=db.execute('SELECT COUNT(*) FROM notifications WHERE read=0').fetchone()[0]
             return dict(applications=apps,today=prioritize(apps),**profile,
                 companies=self.rows(db,'SELECT * FROM companies ORDER BY name'),
-                sources=self.rows(db,'SELECT * FROM sources ORDER BY id'),
+                sources=self.rows(db,self._SOURCE_SNAPSHOT+' ORDER BY s.id'),
                 jobs=jobs,
                 notifications=recent,older_unread_notifications=older_unread,unread_notification_count=unread_count)
 
