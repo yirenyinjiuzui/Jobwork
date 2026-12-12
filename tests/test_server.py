@@ -424,6 +424,51 @@ class API(unittest.TestCase):
             download(status='unsupported')
         self.assertEqual(error.exception.code,400)
 
+    def test_submission_date_filter_consistent_across_csv_and_calendar(self):
+        import csv
+        from io import StringIO
+        from urllib.parse import urlencode
+        fixtures = [
+            ('DATE-BEFORE', '2026-12-09T15:59Z', 'intern', {}),
+            ('DATE-HKT', '2026-12-09T16:00Z', 'intern', {}),
+            ('DATE-END', '2026-12-11', 'intern', {}),
+            ('DATE-AFTER', '2026-12-12T00:00+08:00', 'intern', {}),
+            ('DATE-EMPTY', '', 'intern', {}),
+            ('DATE-EST', '2026-12-10', 'intern', {'submitted_at': 'estimated'}),
+            ('DATE-GRAD', '2026-12-11', 'graduate', {}),
+        ]
+        with self.store.connect(True) as db:
+            for req, when, career_type, precision in fixtures:
+                Store._save_application(db, dict(company='Fictional Date Lab', title='Analyst',
+                    requisition=req, career_type=career_type, status='interview', submitted_at=when,
+                    interview_at='2027-01-15T10:00+08:00', date_precision=precision))
+        before = self.get('/api/state')['applications']
+
+        def download(path, **params):
+            with urlopen(self.url+path+'?'+urlencode(params), timeout=4) as response:
+                return response.headers['Content-Disposition'], response.read().decode('utf-8-sig')
+
+        def csv_ids(**params):
+            name, body = download('/api/export', **params)
+            self.assertIn('applications-filtered.csv', name)
+            return {r['requisition'] for r in csv.DictReader(StringIO(body))}
+
+        params = dict(q='Date Lab', career_type='intern', status='interview',
+                      submitted_from='2026-12-10', submitted_to='2026-12-11')
+        self.assertEqual(csv_ids(**params), {'DATE-HKT', 'DATE-END'})
+        _, calendar = download('/api/calendar/filtered', **params)
+        self.assertEqual(calendar.count('BEGIN:VEVENT'), 2)
+        self.assertIn('DATE-HKT', calendar)
+        self.assertIn('DATE-END', calendar)
+        self.assertEqual(csv_ids(q='Date Lab', submitted_from='2026-12-12'), {'DATE-AFTER'})
+        self.assertEqual(csv_ids(q='Date Lab', submitted_to='2026-12-09'), {'DATE-BEFORE'})
+        for bad in ({'submitted_from':'2026-02-30'}, {'submitted_to':'2026-12-1'},
+                    {'submitted_from':'2026-12-11','submitted_to':'2026-12-10'}):
+            with self.assertRaises(HTTPError) as err:
+                csv_ids(**bad)
+            self.assertEqual(err.exception.code, 400)
+        self.assertEqual(self.get('/api/state')['applications'], before)
+
     def test_csv_escapes_formula_like_content(self):
         self.post('/api/application',dict(company='CSV Example',title='=1+1',requisition='CSV-1'))
         with urlopen(self.url+'/api/export',timeout=3) as r:

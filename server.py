@@ -26,6 +26,19 @@ import webbrowser
 
 from workbench import Store, HK, STATUS, TYPES, ProfileConflict, safe_url, normalized
 
+def valid_submission_date(value):
+    """Read the Hong Kong day from a stored date or offset timestamp."""
+    if not value:
+        return ''
+    try:
+        if re.fullmatch(r'[0-9]{4}-[0-9]{2}-[0-9]{2}',value):
+            return datetime.strptime(value,'%Y-%m-%d').date().isoformat()
+        timestamp=datetime.fromisoformat(value.replace('Z','+00:00'))
+        return timestamp.astimezone(HK).date().isoformat() if timestamp.tzinfo else ''
+    except (ValueError, OverflowError):
+        return ''
+
+
 ROOT = Path(__file__).resolve().parent
 ASSETS = {
     '/': ROOT/'web/index.html', '/index.html': ROOT/'web/index.html',
@@ -210,6 +223,15 @@ class Handler(BaseHTTPRequestHandler):
         status=query.get('status',[''])[0]
         search=query.get('q',[''])[0]
         career_type=query.get('career_type',[''])[0]
+        def filter_date(key):
+            value=query.get(key,[''])[0]
+            if value and (not re.fullmatch(r'[0-9]{4}-[0-9]{2}-[0-9]{2}',value)
+                          or not valid_submission_date(value)):
+                raise ValueError('无效的实际投递日期筛选')
+            return value
+        start, end=filter_date('submitted_from'),filter_date('submitted_to')
+        if start and end and start>end:
+            raise ValueError('起始日期不能晚于结束日期')
         if career_type and career_type not in TYPES:
             raise ValueError('无效的岗位类型筛选')
         if status and status not in STATUS:
@@ -219,10 +241,19 @@ class Handler(BaseHTTPRequestHandler):
             return unicodedata.normalize('NFKC', str(value or '')).lower()
         # JavaScript whitespace includes BOM but not Python-only control separators.
         terms=[term for term in re.split(r'[ \t\n\r\v\f\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]+',normalize(search)) if term]
-        active=bool(status or career_type or terms)
+        def matches_submission_date(row):
+            if not (start or end):
+                return True
+            if (row.get('date_precision') or {}).get('submitted_at')=='estimated':
+                return False
+            day=valid_submission_date(row.get('submitted_at'))
+            return bool(day and (not start or day>=start) and (not end or day<=end))
+
+        active=bool(status or career_type or terms or start or end)
         if active:
             rows=[row for row in rows if (not status or row['status']==status)
                   and (not career_type or row['career_type']==career_type)
+                  and matches_submission_date(row)
                   and all(any(term in normalize(row.get(field)) for field in ('company','title','location','requisition','resume_label')) for term in terms)]
         return rows,active
 
