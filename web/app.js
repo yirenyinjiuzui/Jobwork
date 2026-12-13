@@ -465,14 +465,14 @@ function discovery(){
   const manualDetails=details('手动录入岗位',imported?node('div','notice warn','扩展导入的草稿尚未保存，请核对公司、岗位、截止日期与网页地址。'):null,paragraph('BOSS、企业自建官网等未接入的来源，可以粘贴分享链接，也可由扩展提取公开职位信息。','meta'),!imported?paragraph('手动录入草稿仅暂留当前浏览器文档；工作台内切换页面或更新列表不会清除，整页刷新或关闭后不会保留。','meta'):null,manual);
   manualDetails.id='manual-job';manualDetails.open=Boolean(captureDraft||manualJobDraft);
   const routeField=field('job-filter','route','筛选范围',{kind:'select',value:jobRoute,options:[['','全部范围'],['hk','香港实习'],['cn','内地校招'],['intern','所有地区实习'],['graduate','所有地区校招']]});
-  qs('select',routeField).addEventListener('change',e=>{jobRoute=e.target.value;resetJobLimits();renderJobs(jobHolder);});
+  qs('select',routeField).addEventListener('change',e=>{jobRoute=e.target.value;resetJobLimits();renderJobs(jobList,jobCount);});
   const searchField=field('job-filter','search','搜索岗位',{kind:'search',value:jobSearch,placeholder:'输入公司、岗位或地点'});
-  qs('input',searchField).addEventListener('input',e=>{jobSearch=e.target.value;resetJobLimits();renderJobs(jobHolder);});
+  qs('input',searchField).addEventListener('input',e=>{jobSearch=e.target.value;resetJobLimits();renderJobs(jobList,jobCount);});
   const linkField=field('job-filter','linked','台账关联',{kind:'select',value:jobLinkFilter,options:[['','全部岗位'],['unlinked','未存台账'],['linked','已存台账']]});
-  qs('select',linkField).addEventListener('change',e=>{jobLinkFilter=e.target.value;rememberJobLinkFilter(jobLinkFilter);resetJobLimits();renderJobs(jobHolder);});
+  qs('select',linkField).addEventListener('change',e=>{jobLinkFilter=e.target.value;rememberJobLinkFilter(jobLinkFilter);resetJobLimits();renderJobs(jobList,jobCount);});
   const sortField=field('job-filter','sort','岗位排序',{kind:'select',value:jobSort,options:[['','默认顺序'],['deadline-asc','截止日期：早到晚']]});
-  qs('select',sortField).addEventListener('change',e=>{jobSort=e.target.value;resetJobLimits();renderJobs(jobHolder);});
-  const only=node('input');only.type='checkbox';only.checked=openOnly;only.addEventListener('change',()=>{openOnly=only.checked;resetJobLimits();renderJobs(jobHolder);});
+  qs('select',sortField).addEventListener('change',e=>{jobSort=e.target.value;resetJobLimits();renderJobs(jobList,jobCount);});
+  const only=node('input');only.type='checkbox';only.checked=openOnly;only.addEventListener('change',()=>{openOnly=only.checked;resetJobLimits();renderJobs(jobList,jobCount);});
   const resetFilters=btn('恢复默认筛选',()=>{
     jobRoute='';jobSearch='';jobLinkFilter='';openOnly=true;
     rememberJobLinkFilter(jobLinkFilter);
@@ -481,11 +481,16 @@ function discovery(){
     qs('select',linkField).value='';
     only.checked=true;
     resetJobLimits();
-    renderJobs(jobHolder);
+    renderJobs(jobList,jobCount);
     qs('input',searchField).focus();
   },'small');
   resetFilters.title='清空关键词、范围和台账关联，恢复只看开放岗位；保留排序与录入草稿';
-  const jobHolder=node('div');jobHolder.id='job-results';renderJobs(jobHolder);
+  const jobCount=shortMeta();jobCount.id='job-result-status';
+  jobCount.setAttribute('role','status');
+  jobCount.setAttribute('aria-atomic','true');
+  const jobList=node('div');jobList.id='job-result-list';
+  const jobHolder=node('div','',jobCount,jobList);jobHolder.id='job-results';
+  renderJobs(jobList,jobCount);
   return [head('工作台 / 02','公司与岗位','收藏招聘入口，监测公开职位，把值得投的岗位放进台账。',[btn('检查全部招聘源',()=>mutate('/api/source/check',{},r=>checkMessage(r)),'primary')]),
     node('div','grid equal stack',card('目标公司',paragraph('添加公司官网和校招入口。','meta'),companyForm,companyFilter,companyHolder),card('招聘来源',paragraph('仅检查公开招聘接口，不登录、不绕过站点限制。','meta'),sourceForm,node('div','inline',sourceFilter,sourceHealth),sourceHolder)),
     card('可投岗位',paragraph('公开招聘接口不一定提供毕业或到岗条件；职位详情和资格以原始入口为准。','meta'),node('div','inline',routeField,searchField,linkField,sortField,node('label','check',only,'只看开放岗位'),resetFilters),jobHolder,manualDetails)];
@@ -540,7 +545,7 @@ function sortJobs(rows){
     return a.time.localeCompare(b.time);
   }).map(x=>x.job);
 }
-function renderJobs(target,reveal=null){
+function renderJobs(target,summary,reveal=null){
   const appsById=new Map(state.applications.map(a=>[String(a.id),a]));
   const appFor=j=>j.application_id==null?null:appsById.get(String(j.application_id));
   const pool=state.jobs.filter(j=>!openOnly||j.active!==false&&j.active!==0)
@@ -549,7 +554,13 @@ function renderJobs(target,reveal=null){
   const rows=pool.filter(j=>jobRoute==='hk'?j.career_type==='intern'&&j.location_review?.hk_onsite===true:jobRoute==='cn'?j.career_type==='graduate'&&(['mainland','both'].includes(j.region)||!j.region&&mainlandCandidate(j.location)):!jobRoute||j.career_type===jobRoute);
   const review=jobRoute==='hk'?pool.filter(j=>j.career_type==='intern'&&j.location_review?.requires_review):[];
   const visible=sortJobs(rows).slice(0,jobLimit), visibleReview=sortJobs(review).slice(0,jobReviewLimit);
-  target.replaceChildren(shortMeta((jobRoute==='hk'?'正文支持香港实地实习 ':'匹配 ')+rows.length+' 个岗位'+(visible.length<rows.length?' · 已显示 '+visible.length+' 个':'')));
+  const count=(jobRoute==='hk'?'正文支持香港实地实习 ':'匹配 ')+rows.length+' 个岗位'
+    +(visible.length<rows.length?' · 已显示 '+visible.length+' 个':'')
+    +(review.length?' · 地点待复核 '+review.length+' 个'+(visibleReview.length<review.length?'（已显示 '+visibleReview.length+' 个）':''):'');
+  // Update an existing live region. Replacing it along with the list can
+  // silently lose the count announcement while focus stays in a filter.
+  if(summary.textContent!==count)summary.textContent=count;
+  target.replaceChildren();
   const renderRow=j=>{
     const app=appFor(j);
     return row([node('strong','',j.title),' ',badge(typeLabels[j.career_type]||typeLabels.other),j.active===false||j.active===0?badge('已下架','closed'):null,
@@ -572,7 +583,7 @@ function renderJobs(target,reveal=null){
       else jobReviewLimit+=jobPageSize;
       // Render both lists, but hand keyboard focus to the start of this newly
       // revealed batch. The moved/disappearing button is after the new rows.
-      renderJobs(target,{kind,index:visibleCount});
+      renderJobs(target,summary,{kind,index:visibleCount});
     },'small');
     button.id=kind+'-more';
     return node('div','actions',button);
