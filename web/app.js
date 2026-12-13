@@ -16,7 +16,7 @@ let applicationLimit=applicationPageSize;
 const jobPageSize=120;
 let jobLimit=jobPageSize, jobReviewLimit=jobPageSize;
 let jobSort='';
-// Keep only the catalogue filter choice in this tab's session storage.
+// Keep catalogue filter choices in this tab's session storage.
 // The local database and personal data are not written by this preference.
 const jobLinkFilterKey='jobwork.catalogue.link-filter';
 function readJobLinkFilter(){
@@ -29,6 +29,21 @@ function rememberJobLinkFilter(value){
   try{
     if(value==='linked'||value==='unlinked')window.sessionStorage.setItem(jobLinkFilterKey,value);
     else window.sessionStorage.removeItem(jobLinkFilterKey);
+  }catch{/* Filtering still works if browser storage is blocked. */}
+}
+const jobSourceFilterKey='jobwork.catalogue.source-filter';
+let jobSource=readJobSourceFilter();
+function readJobSourceFilter(){
+  try{
+    const value=window.sessionStorage.getItem(jobSourceFilterKey);
+    // Match the source instance, not just its reusable numeric ID.
+    return value==='manual'||/^[1-9]\d*:[a-f0-9]{32}$/.test(value)?value:'';
+  }catch{return '';}
+}
+function rememberJobSourceFilter(value){
+  try{
+    if(value)window.sessionStorage.setItem(jobSourceFilterKey,value);
+    else window.sessionStorage.removeItem(jobSourceFilterKey);
   }catch{/* Filtering still works if browser storage is blocked. */}
 }
 let state=emptyState(), tab='dashboard', currentEdit=null, companyEdit=null, sourceEdit=null, search='', statusFilter='', applicationTypeFilter='', jobSearch='', jobRoute='', jobLinkFilter=readJobLinkFilter(), openOnly=true, generation=0;
@@ -470,21 +485,30 @@ function discovery(){
   qs('input',searchField).addEventListener('input',e=>{jobSearch=e.target.value;resetJobLimits();renderJobs(jobList,jobCount);});
   const linkField=field('job-filter','linked','台账关联',{kind:'select',value:jobLinkFilter,options:[['','全部岗位'],['unlinked','未存台账'],['linked','已存台账']]});
   qs('select',linkField).addEventListener('change',e=>{jobLinkFilter=e.target.value;rememberJobLinkFilter(jobLinkFilter);resetJobLimits();renderJobs(jobList,jobCount);});
+  const jobSourceOptions=[['','全部来源'],['manual','手动录入／扩展导入'],
+    ...state.sources.map(source=>[sourceDraftKey(source),source.company+' · '+(providerLabels[source.provider]||source.provider)+' · '+source.board])];
+  if(jobSource&&!jobSourceOptions.some(([value])=>value===jobSource)){
+    jobSourceOptions.push([jobSource,'原选来源已不存在（请重新选择）']);
+  }
+  const jobSourceField=field('job-filter','source','岗位来源',{kind:'select',value:jobSource,options:jobSourceOptions});
+  qs('select',jobSourceField).addEventListener('change',e=>{jobSource=e.target.value;rememberJobSourceFilter(jobSource);resetJobLimits();renderJobs(jobList,jobCount);});
   const sortField=field('job-filter','sort','岗位排序',{kind:'select',value:jobSort,options:[['','默认顺序'],['deadline-asc','截止日期：早到晚']]});
   qs('select',sortField).addEventListener('change',e=>{jobSort=e.target.value;resetJobLimits();renderJobs(jobList,jobCount);});
   const only=node('input');only.type='checkbox';only.checked=openOnly;only.addEventListener('change',()=>{openOnly=only.checked;resetJobLimits();renderJobs(jobList,jobCount);});
   const resetFilters=btn('恢复默认筛选',()=>{
-    jobRoute='';jobSearch='';jobLinkFilter='';openOnly=true;
+    jobRoute='';jobSearch='';jobLinkFilter='';jobSource='';openOnly=true;
     rememberJobLinkFilter(jobLinkFilter);
+    rememberJobSourceFilter(jobSource);
     qs('select',routeField).value='';
     qs('input',searchField).value='';
     qs('select',linkField).value='';
+    qs('select',jobSourceField).value='';
     only.checked=true;
     resetJobLimits();
     renderJobs(jobList,jobCount);
     qs('input',searchField).focus();
   },'small');
-  resetFilters.title='清空关键词、范围和台账关联，恢复只看开放岗位；保留排序与录入草稿';
+  resetFilters.title='清空关键词、范围、岗位来源和台账关联，恢复只看开放岗位；保留排序与录入草稿';
   const jobCount=shortMeta();jobCount.id='job-result-status';
   jobCount.setAttribute('role','status');
   jobCount.setAttribute('aria-atomic','true');
@@ -493,7 +517,7 @@ function discovery(){
   renderJobs(jobList,jobCount);
   return [head('工作台 / 02','公司与岗位','收藏招聘入口，监测公开职位，把值得投的岗位放进台账。',[btn('检查全部招聘源',()=>mutate('/api/source/check',{},r=>checkMessage(r)),'primary')]),
     node('div','grid equal stack',card('目标公司',paragraph('添加公司官网和校招入口。','meta'),companyForm,companyFilter,companyHolder),card('招聘来源',paragraph('仅检查公开招聘接口，不登录、不绕过站点限制。','meta'),sourceForm,node('div','inline',sourceFilter,sourceHealth),sourceHolder)),
-    card('可投岗位',paragraph('公开招聘接口不一定提供毕业或到岗条件；职位详情和资格以原始入口为准。','meta'),node('div','inline',routeField,searchField,linkField,sortField,node('label','check',only,'只看开放岗位'),resetFilters),jobHolder,manualDetails)];
+    card('可投岗位',paragraph('公开招聘接口不一定提供毕业或到岗条件；职位详情和资格以原始入口为准。','meta'),node('div','inline',routeField,searchField,jobSourceField,linkField,sortField,node('label','check',only,'只看开放岗位'),resetFilters),jobHolder,manualDetails)];
 }
 function checkMessage(r){
   const results=r?.results||[];
@@ -548,7 +572,9 @@ function sortJobs(rows){
 function renderJobs(target,summary,reveal=null){
   const appsById=new Map(state.applications.map(a=>[String(a.id),a]));
   const appFor=j=>j.application_id==null?null:appsById.get(String(j.application_id));
+  const source=jobSource&&jobSource!=='manual'?state.sources.find(s=>sourceDraftKey(s)===jobSource):null;
   const pool=state.jobs.filter(j=>!openOnly||j.active!==false&&j.active!==0)
+    .filter(j=>!jobSource||(jobSource==='manual'?j.board_id==null:source&&equalId(j.board_id,source.id)))
     .filter(recordSearch(jobSearch))
     .filter(j=>!jobLinkFilter||(jobLinkFilter==='linked'?Boolean(appFor(j)):!appFor(j)));
   const rows=pool.filter(j=>jobRoute==='hk'?j.career_type==='intern'&&j.location_review?.hk_onsite===true:jobRoute==='cn'?j.career_type==='graduate'&&(['mainland','both'].includes(j.region)||!j.region&&mainlandCandidate(j.location)):!jobRoute||j.career_type===jobRoute);
