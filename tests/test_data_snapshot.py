@@ -84,6 +84,36 @@ class SnapshotTests(unittest.TestCase):
   self.assertEqual(side.read_bytes(),b'KEEP')
   self.assertEqual(original,self.dst.read_bytes())
 
+ def test_verify_expected_checksum_distinguishes_two_valid_backups_with_same_counts(self):
+  script=Path(__file__).resolve().parents[1]/'launch.py'
+  self.store.save_application(dict(company='Fictional Snapshot A',title='Intern'))
+  expected=snapshot(self.src,self.dst)['sha256']
+  other_source=Store(self.root/'other source.sqlite3')
+  other_source.save_application(dict(company='Fictional Snapshot B',title='Intern'))
+  other=self.root/'备份 [另一份].sqlite3'
+  other_hash=snapshot(self.root/'other source.sqlite3',other)['sha256']
+  self.assertNotEqual(other_hash,expected)
+  def run(*args,input=None):return subprocess.run([sys.executable,'-B',str(script),'--data-tools',*args],input=input,text=True,capture_output=True)
+  before={p.name:p.read_bytes() for p in (self.dst,other)}
+  valid=run('verify',str(self.dst),'--expected-sha256',expected.upper())
+  self.assertEqual(valid.returncode,0,valid.stderr);self.assertIn('SHA256 matches',valid.stdout)
+  self.assertEqual(run('verify',str(other)).returncode,0,'the other backup is structurally valid')
+  wrong=run('verify',str(other),'--expected-sha256',expected)
+  self.assertNotEqual(wrong.returncode,0);self.assertIn('SHA256 does not match',wrong.stderr);self.assertNotIn('VERIFIED',wrong.stdout)
+  self.assertIn(other_hash,wrong.stderr)
+  interactive=run(input=f'4\n{self.dst}\n{expected}\n')
+  self.assertEqual(interactive.returncode,0,interactive.stderr);self.assertIn('SHA256 matches',interactive.stdout)
+  self.assertNotEqual(run(input=f'4\n{self.dst}\n\n').returncode,0)
+  self.assertIn('64 hexadecimal',run('verify',str(self.dst),'--expected-sha256','x'*64).stderr)
+  invalid=self.root/'corrupt.sqlite3';invalid.write_bytes(b'invalid sqlite')
+  self.assertNotEqual(run('verify',str(invalid),'--expected-sha256',hashlib.sha256(invalid.read_bytes()).hexdigest()).returncode,0)
+  unintended=self.root/'never create.sqlite3'
+  self.assertNotEqual(run('restore',str(self.dst),str(unintended),'--expected-sha256',expected).returncode,0)
+  self.assertFalse(unintended.exists())
+  for path in (self.dst,other):
+   self.assertEqual(path.read_bytes(),before[path.name])
+   self.assertFalse(any(Path(str(path)+suffix).exists() for suffix in ('-wal','-shm','-journal')))
+
  def test_existing_backup_unchanged_after_restore(self):
   snapshot(self.src,self.dst);before=self.dst.read_bytes();snapshot(self.dst,self.root/'restore.sqlite3');self.assertEqual(before,self.dst.read_bytes())
 
