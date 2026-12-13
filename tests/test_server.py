@@ -219,6 +219,40 @@ class API(unittest.TestCase):
         self.assertIn('手动清除',history[0]['notes'])
         self.assertEqual(next(a for a in self.get('/api/state')['applications'] if a['id']==other['id'])['interview_reply_by'],'2026-12-03')
 
+    def test_interview_history_distinguishes_notice_from_confirmed_time(self):
+        identity=dict(company='Fictional Island Lab',title='Test Intern',requisition='ROUND-AUDIT-1')
+        app=self.post('/api/application',dict(**identity,status='submitted'))['application']
+        id=app['id']
+
+        def apply(body, sent, overrides=None):
+            preview=self.post('/api/notice/preview',dict(**identity,text=body,received_at=sent))
+            return self.post('/api/notice/apply',dict(token=preview['token'],application_id=id,overrides=overrides or {}))
+
+        first=apply('Interview invitation for the first round. Date/Time: 2026-12-02 14:00 HKT.',
+            '2026-11-29T09:00+08:00')
+        self.assertTrue(first['applied'])
+        second=apply('Interview invitation for the second round. Date/Time: 2026-12-07 14:00 HKT. Please reply by 2026-12-06 18:00 HKT.',
+            '2026-12-03T09:00+08:00',dict(interview_at='2026-12-07 15:00',interview_reply_by=''))
+        self.assertTrue(second['applied'])
+        self.assertEqual(second['application']['interview_at'],'2026-12-07T15:00+08:00')
+        self.assertEqual(second['application']['interview_reply_by'],'')
+        history=self.get(f'/api/history?id={id}')
+        self.assertEqual(len(history),2)
+        self.assertIn('面试 2026-12-02T14:00+08:00',history[1]['notes'])
+        self.assertNotIn('复核时手动',history[1]['notes'])
+        self.assertIn('面试 2026-12-07T14:00+08:00',history[0]['notes'])
+        self.assertIn('面试回复期限 2026-12-06T18:00+08:00',history[0]['notes'])
+        self.assertIn('复核时手动改为面试 2026-12-07T15:00+08:00',history[0]['notes'])
+        self.assertIn('复核时手动清空面试回复期限',history[0]['notes'])
+
+        stale=apply('Interview rescheduled. Date/Time: 2026-12-08 14:00 HKT.',
+            '2026-12-02T09:00+08:00',dict(interview_at='2026-12-08 17:00'))
+        self.assertFalse(stale['applied'])
+        self.assertEqual(stale['application']['interview_at'],'2026-12-07T15:00+08:00')
+        latest=self.get(f'/api/history?id={id}')[0]
+        self.assertIn('面试 2026-12-08T14:00+08:00',latest['notes'])
+        self.assertNotIn('复核时手动',latest['notes'])
+
     def test_conflicting_timezone_preview_and_confirmation_preserve_original_slot(self):
         identity=dict(company='Fictional Zone Check',title='Software Intern',requisition='TZ16-RECHECK')
         app=self.post('/api/application',dict(**identity,status='submitted',submitted_at='2026-11-01T10:00+08:00'))['application']
