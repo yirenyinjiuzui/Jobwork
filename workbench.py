@@ -763,10 +763,20 @@ class Store:
             warnings=list(dict.fromkeys((notice.get('warnings') or [])+(merged.get('warnings') or [])))
             history_status=base.get('status') if base.get('has_explicit_status') and not base.get('review_only') else ''
             label='识别状态：'+str(history_status or '待核实')
-            times='；'.join(f'{name} {base[k]}' for k,name in (('deadline','截止'),('interview_at','面试'),('interview_reply_by','面试回复期限')) if base.get(k))
+            interview_fields=(('interview_at','面试'),('interview_reply_by','面试回复期限'))
+            # Keep notice evidence distinct from values the user confirmed.
+            times='；'.join(f'{name} {notice[k]}' for k,name in interview_fields if notice.get(k))
+            if base.get('deadline'):
+                times='；'.join(filter(None,(f"截止 {base['deadline']}",times)))
+            edits=[]
+            if applied:
+                for k,name in interview_fields:
+                    if k not in safe or date_value(notice.get(k) or '')==row[k]:
+                        continue
+                    edits.append(f'复核时手动改为{name} {row[k]}' if row[k] else f'复核时手动清空{name}')
             evidence=['证据 '+e['source']+' / '+e['field']+'：'+e['quote'] for e in notice.get('evidence',[])][:12]
             change='复核时手动清除了旧面试回复期限：'+old['interview_reply_by'] if applied and clear_reply else ''
-            msg=('；'.join(x for x in (label,times,change,*warnings,*evidence) if x))[:6000]
+            msg=('；'.join(x for x in (label,times,*edits,change,*warnings,*evidence) if x))[:6000]
             sent_precision=base.get('sent_precision')
             if not base.get('received_at') or sent_precision not in ('date','exact'):
                 sent_precision='unknown'
