@@ -49,6 +49,7 @@ _EVENT = re.compile(r'interview|面[试試]|date\s*/\s*time|面談|面谈', re.I
 _APPLICATION_LIMIT = re.compile(r'\bapplications?\s+(?:deadline|clos(?:e[sd]?|ing date))|(?:申请|申請|投递|投遞|报名|報名)(?:的)?截止', re.I)
 _REPLY_LIMIT = re.compile(r'\b(?:reply|respond|response|rsvp|confirm(?:ation)?)\b.{0,55}?\b(?:by|before|within|deadline|due|no later than)\b|\brsvp\s*[:：]|(?:回复|答复|回覆|答覆|确认|確認).{0,12}?(?:截止|期限|限期|最晚|最迟|最遲)', re.I)
 _CANCELLED = re.compile(r'interview\s+(?:(?:has been|was|is)\s+)?cancel(?:led|ed)|已取消.{0,15}面[试試]|面[试試].{0,15}已取消', re.I)
+_CANCELLATION_DATE_REVIEW = '通知同时提到面试取消和日期，无法确定是原场次还是新安排；请核对后手动确认，不会自动更改台账。'
 _NOT_OLD = re.compile(r'previous(?:ly)?|original(?:ly)?|formerly|old (?:time|date)|原定|原时间|原時間|旧时|舊時', re.I)
 _NEW = re.compile(r'rescheduled\s*(?:to|for)|new\s+(?:time|date|deadline)|updated\s+(?:time|date|deadline)|extended\s+to|改[为為到至]|新(?:时间|時間|日期|截止)|延期至|延長至|延长至|调整[至到为]|調整[至到為]', re.I)
 
@@ -420,7 +421,17 @@ def _parse_text(text, received_at=None, source_url='', company='', title='', req
         warnings.append('公司或岗位标识不完整；请选择已有投递或手动补充，避免误合并。')
     if not explicit:
         warnings.append('未识别到明确的流程状态，请人工确认。')
-    cancelled = status == 'interview' and bool(_CANCELLED.search(active)) and not dates['interview_at']
+    cancellation = status == 'interview' and bool(_CANCELLED.search(active))
+    # A template may repeat the cancelled appointment in its Date/Time
+    # section. Do not treat it as a replacement or clear a different slot.
+    cancellation_date_conflict = cancellation and (bool(dates['interview_at'])
+        or '检测到多个可能的面试时间，请手动确认。' in date_warnings)
+    if cancellation_date_conflict:
+        warnings.append(_CANCELLATION_DATE_REVIEW)
+        status, explicit, confidence = 'waiting', False, 'low'
+        dates = dict.fromkeys(dates, '')
+        precisions = {}
+    cancelled = cancellation and not cancellation_date_conflict
     if cancelled:
         warnings.append('面试取消不等于流程终止；请联系招聘方核对是否另行安排。')
     # Identical notices pasted twice remain idempotent. Detect a resend of an
@@ -431,6 +442,7 @@ def _parse_text(text, received_at=None, source_url='', company='', title='', req
     return {**identity, **dates, 'status': status, 'next_action': ('确认是否还有下一轮安排' if completion else '向招聘方确认是否重新安排面试' if cancelled else STATUS_ACTION[status]) if explicit else '',
             'evidence':[{'source':'粘贴通知当前正文','field':'text','value':'','quote':_mail_scope(original)[:800]}] if original else [],
             'confidence': confidence, 'has_explicit_status': explicit, 'completion': completion,
+            **({'requires_review': True} if cancellation_date_conflict else {}),
             'interview_cancelled': cancelled,
             'rescheduled': bool(re.search(r'reschedul|改期|重新安排',active,re.I)),
             'sent_precision': 'date' if len(_clean(received_at))==10 else 'exact' if received else 'unknown',
@@ -599,6 +611,8 @@ def _parse_notice_parts(parts, received_at, source_url, company, title, requisit
             if value:
                 identities[key][_norm(value)] = value
         parsed = _parse_text(text, received_at=received_at)
+        if _CANCELLATION_DATE_REVIEW in parsed['warnings']:
+            reasons.append(_CANCELLATION_DATE_REVIEW)
         candidates.append(parsed)
         # Check sentences independently so one MIME representation cannot silently
         # win by the parser's status precedence. Generic footer has no status.
@@ -652,6 +666,8 @@ def _parse_notice_parts(parts, received_at, source_url, company, title, requisit
         elif len(vals) == 1:
             value = next(iter(vals)); notice[field] = value
             notice['date_precision'][field] = next(p['date_precision'][field] for p in candidates if p[field] == value)
+    if any(p['interview_cancelled'] for p in candidates) and notice['interview_at']:
+        reasons.append(_CANCELLATION_DATE_REVIEW)
     assessment_relative = 'assessment' in states and any(_RELATIVE.search(p['text']) for p in parts)
     assessment_ids = {}
     for part in parts:
@@ -669,6 +685,21 @@ def _parse_notice_parts(parts, received_at, source_url, company, title, requisit
         evidence.append({'source':'发送时间与正文相对期限','field':'deadline','value':notice.get('deadline',''),
             'quote':'发送 '+str(notice.get('received_at') or '未知')+'；推算截止 '+str(notice.get('deadline') or '未知')+'（估算，非精确截止）'})
     reasons = list(dict.fromkeys(reasons))
+    if _CANCELLATION_DATE_REVIEW in reasons:
+        # Dates are intentionally not suggested as updates, but keep bounded
+        # excerpts so the user can tell which date needs verification.
+        dates_to_review = []
+        for part in parts:
+            for line in part['text'].splitlines():
+                for start, end, value, _, _ in _date_hits(line, _utc(received_at)):
+                    if value:
+                        dates_to_review.append({'source':part['source'],'field':'日期待核对','value':value,
+                            'quote':line[max(0,start-30):end+40]})
+                if len(dates_to_review) >= 3:
+                    break
+            if len(dates_to_review) >= 3:
+                break
+        evidence[:0] = dates_to_review[:3]
     notice.update(identity)
     unique_evidence={}
     for item in evidence:
