@@ -662,7 +662,7 @@ function tracking(){
       button.setAttribute('aria-pressed',String(status===statusFilter));
     }
     syncBulkCalendar();
-    renderApplications(holder,revealFrom,candidates,renderResults,syncEditorFromBoard);
+    renderApplications(holder,revealFrom,candidates,renderResults,syncEditorFromBoard,openEditor);
   };
   const switches=['list','board'].map(view=>{
     const b=btn(view==='list'?'列表':'看板',()=>{
@@ -729,9 +729,20 @@ function tracking(){
         }
         return mutate('/api/application',d,'投递记录已保存。',r=>{currentEdit=r.application?.id||r.id||a.id||null;});
       },a.id?'保存修改':'添加记录',
-      a.id?[btn('切换到新增',()=>{currentEdit=null;render();qs('#app-company')?.focus();})]:[]);
-  if(a.id)for(const [key,display] of Object.entries(actualData(editorForm))){
+      a.id?[btn('切换到新增',()=>openEditor(null))]:[]);
+  for(const [key,display] of Object.entries(actualData(editorForm))){
     editorFields[key]={display,stored:plain(a[key])};
+  }
+  function openEditor(id){
+    if(!equalId(a.id,id)){
+      const dirty=Object.entries(actualData(editorForm)).some(([key,value])=>value!==editorFields[key]?.display);
+      if(dirty&&!window.confirm('当前投递编辑有未保存的修改。放弃这些修改并切换吗？'))return;
+      currentEdit=id;
+      render();
+    }
+    const editor=qs('#editor');
+    editor?.scrollIntoView();
+    qs('#app-company',editor)?.focus({preventScroll:true});
   }
   function syncEditorFromBoard(before, after){
     if(!after||!equalId(a.id,before.id))return;
@@ -745,7 +756,7 @@ function tracking(){
   }
   const editor=card(a.id?'编辑投递记录':'记录一笔投递',editorForm,editorCalendar,a.id?historyDetails(a):null);
   editor.id='editor';
-  return [head('工作台 / 03','投递追踪','区分每个岗位的状态，改期和延期留在同一条时间线。',[btn('+ 新增记录',()=>{currentEdit=null;render();qs('#editor')?.scrollIntoView();qs('#app-company')?.focus({preventScroll:true});},'primary'),link('导出全部投递 CSV','/api/export','btn')]),
+  return [head('工作台 / 03','投递追踪','区分每个岗位的状态，改期和延期留在同一条时间线。',[btn('+ 新增记录',()=>openEditor(null),'primary'),link('导出全部投递 CSV','/api/export','btn')]),
     node('div','grid stack',editor,noticeCard(a)),
     card('跨岗位通知回顾',recentNoticeHistory()),
     card('全部投递',node('div','inline',searchField,filterField,typeField,sortField,viewPicker,clearFilters),node('div','inline',fromField,toField),dateMessage,paragraph('按关键词、岗位类型和日期统计各状态（含未展开记录），点击状态快速切换。','subtle'),facetGroup,bulkCalendarActions,holder)];
@@ -789,7 +800,7 @@ function applicationCandidates(){
       return day&&(!submittedFrom||day>=submittedFrom)&&(!submittedTo||day<=submittedTo);
     });
 }
-function renderApplications(target,revealFrom,candidates,renderResults,syncEditorFromBoard){
+function renderApplications(target,revealFrom,candidates,renderResults,syncEditorFromBoard,openEditor){
   const rows=sortApplications(candidates.filter(a=>!statusFilter||a.status===statusFilter));
   const visible=rows.slice(0,applicationLimit);
   target.replaceChildren(shortMeta('匹配 '+rows.length+' 条记录'+(visible.length<rows.length?' · 已显示 '+visible.length+' 条':'')));
@@ -808,12 +819,12 @@ function renderApplications(target,revealFrom,candidates,renderResults,syncEdito
     if(filteredCalendar)filteredCalendar.title='仅包含匹配投递的现有日程；重复导入可能产生重复日程';
     target.append(node('div','actions',exportLink,filteredCalendar,paragraph('包含全部匹配记录，不限当前显示数量；显示排序不改变导出顺序。'+(calendarCount?' 筛选日程仅包含匹配投递中可导出的日程（含过去日期），不自动同步。':''),'subtle')));
   }
-  if(applicationView==='board')target.append(applicationBoard(visible,rows,renderResults,syncEditorFromBoard));
+  if(applicationView==='board')target.append(applicationBoard(visible,rows,renderResults,syncEditorFromBoard,openEditor));
   else target.append(list(visible.map(a=>{const item=row([node('strong','',a.title),' ',badge(statusName(a.status),a.status),
     shortMeta(a.company,a.location,a.requisition?'编号 '+a.requisition:null,a.resume_label?'简历 '+a.resume_label:null),
     a.assessment_tasks?.length?details('各测评状态',list(a.assessment_tasks.map(t=>paragraph(t.id+'：'+(t.completed?'已完成，等待结果':'待完成')+(t.deadline?' · '+t.deadline+' · '+(t.precision==='estimated'?'估算':'原记录时间'):''),'meta')))):null,
     shortMeta(submissionStamp(a),a.next_action,deadlineStamp(a),stamp(a,'interview_at','面试'),stamp(a,'follow_up_on','跟进'))],
-    link('来源',a.source_url,'btn small'),calendarLink(a),editApplicationButton(a));
+    link('来源',a.source_url,'btn small'),calendarLink(a),editApplicationButton(a,openEditor));
     item.id='application-row-'+a.id;return item;})));
   if(visible.length<rows.length){
     const more=btn('显示更多投递',()=>{
@@ -831,10 +842,10 @@ function renderApplications(target,revealFrom,candidates,renderResults,syncEdito
     if(item){item.tabIndex=-1;item.focus();}
   }
 }
-function editApplicationButton(a){
-  return btn('查看／修改',()=>{currentEdit=a.id;render();qs('#editor')?.scrollIntoView();qs('#app-company')?.focus({preventScroll:true});},'small');
+function editApplicationButton(a,openEditor){
+  return btn('查看／修改',()=>openEditor(a.id),'small');
 }
-function applicationBoard(applications,matchingApplications,renderResults,syncEditorFromBoard){
+function applicationBoard(applications,matchingApplications,renderResults,syncEditorFromBoard,openEditor){
   const groups=Object.entries(statusLabels).filter(([k])=>!statusFilter||statusFilter===k);
   const totals=new Map();
   for(const a of matchingApplications)totals.set(a.status,(totals.get(a.status)||0)+1);
@@ -878,7 +889,7 @@ function applicationBoard(applications,matchingApplications,renderResults,syncEd
       const item=node('li','board-item',node('strong','board-title',a.title),shortMeta(a.company,a.location,a.requisition,a.resume_label?'简历 '+a.resume_label:null),
         a.assessment_tasks?.length?details('各测评状态',list(a.assessment_tasks.map(t=>paragraph(t.id+'：'+(t.completed?'已完成，等待结果':'待完成')+(t.deadline?' · '+t.deadline+' · '+(t.precision==='estimated'?'估算':'原记录时间'):''),'meta')))):null,
     shortMeta(submissionStamp(a),a.next_action,deadlineStamp(a),stamp(a,'interview_at','面试'),stamp(a,'follow_up_on','跟进')),
-        node('div','actions',editApplicationButton(a),calendarLink(a)),node('div','board-update',changeStatus,update));
+        node('div','actions',editApplicationButton(a,openEditor),calendarLink(a)),node('div','board-update',changeStatus,update));
       item.id='application-row-'+a.id;return item;
     })):paragraph(total?'还有 '+total+' 条记录未展开，请点击显示更多投递。':'暂无记录','board-empty'));
     run.setAttribute('aria-labelledby',title.id);return run;
