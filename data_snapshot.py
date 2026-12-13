@@ -4,6 +4,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import sqlite3
 import shutil
 import tempfile
@@ -74,7 +75,11 @@ def file_digest(path):
     return digest.hexdigest()
 
 
-def verify_backup(source):
+def verify_backup(source, expected_sha256=None):
+    if expected_sha256 is not None:
+        expected_sha256=expected_sha256.strip().lower()
+        if not re.fullmatch(r'[0-9a-f]{64}',expected_sha256):
+            raise ValueError('Expected SHA256 must contain exactly 64 hexadecimal characters')
     # Only check a standalone, closed snapshot. Never open the original with
     # SQLite, create sidecars beside it, or migrate its schema.
     source=Path(source).expanduser().resolve(strict=True)
@@ -95,6 +100,8 @@ def verify_backup(source):
         require_standalone()
         if file_digest(source)!=digest:
             raise ValueError('Backup changed during verification; retry with a closed copy')
+    if expected_sha256 is not None and digest!=expected_sha256:
+        raise ValueError('SHA256 does not match the original backup report; actual SHA256: '+digest)
     return {'path':str(source),'sha256':digest,'counts':counts}
 
 
@@ -137,26 +144,36 @@ def main(argv=None):
     parser.add_argument('action', nargs='?', choices=('backup', 'restore', 'verify'))
     parser.add_argument('source', nargs='?')
     parser.add_argument('destination', nargs='?')
+    parser.add_argument('--expected-sha256', help='With verify only: compare against the SHA256 from the original backup report.')
     args = parser.parse_args(argv)
+    expected_sha256=args.expected_sha256
+    if expected_sha256 is not None and args.action!='verify':
+        parser.error('--expected-sha256 requires the verify action')
     try:
         if args.action is None:
             print('Database backup / restore (NOT program ZIP/TXT recovery).')
-            print('1 = backup; 2 = restore to NEW database; 3 = verify a closed backup. Existing files are never replaced.')
-            action = input('Choice [1/2/3]: ').strip()
-            if action not in ('1','2','3'):
-                raise ValueError('Choose 1, 2 or 3')
+            print('1 = backup; 2 = restore to NEW database; 3 = verify a closed backup; 4 = verify and compare SHA256. Existing files are never replaced.')
+            action = input('Choice [1/2/3/4]: ').strip()
+            if action not in ('1','2','3','4'):
+                raise ValueError('Choose 1, 2, 3 or 4')
             source = input('Existing source database full path: ').strip().strip('"')
-            destination = None if action=='3' else input('NEW destination database full path (parent folder must exist): ').strip().strip('"')
-            verifying = action=='3'
+            verifying = action in ('3','4')
+            destination = None if verifying else input('NEW destination database full path (parent folder must exist): ').strip().strip('"')
+            if action=='4':
+                expected_sha256=input('Expected SHA256 from the original backup report: ').strip()
         else:
             source, destination = args.source, args.destination
             verifying = args.action=='verify'
         if verifying:
             if not source or destination:
                 raise ValueError('Verify requires only the existing backup path')
-            result=verify_backup(source)
+            result=verify_backup(source,expected_sha256)
             print('VERIFIED: temporary copy checked; integrity_check=ok; foreign_key_check=ok; workbench_schema=ok')
-            print('Check only; no restored installation created. Compare SHA256 and counts with the original backup report.')
+            if expected_sha256 is not None:
+                print('SHA256 matches the original backup report.')
+            print('Check only; no restored installation created. Compare record counts with the original backup report.')
+            if expected_sha256 is None:
+                print('Compare SHA256 manually, or use option 4 to check it automatically.')
         else:
             if not source or not destination:
                 raise ValueError('Both source and destination paths are required')
