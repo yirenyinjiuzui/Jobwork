@@ -15,8 +15,8 @@ const applicationPageSize=150;
 let applicationLimit=applicationPageSize;
 const jobPageSize=120;
 let jobLimit=jobPageSize, jobReviewLimit=jobPageSize;
-let jobSort='', jobSource='';
-// Keep only the catalogue filter choice in this tab's session storage.
+let jobSort='';
+// Keep catalogue filter choices in this tab's session storage.
 // The local database and personal data are not written by this preference.
 const jobLinkFilterKey='jobwork.catalogue.link-filter';
 function readJobLinkFilter(){
@@ -29,6 +29,21 @@ function rememberJobLinkFilter(value){
   try{
     if(value==='linked'||value==='unlinked')window.sessionStorage.setItem(jobLinkFilterKey,value);
     else window.sessionStorage.removeItem(jobLinkFilterKey);
+  }catch{/* Filtering still works if browser storage is blocked. */}
+}
+const jobSourceFilterKey='jobwork.catalogue.source-filter';
+let jobSource=readJobSourceFilter();
+function readJobSourceFilter(){
+  try{
+    const value=window.sessionStorage.getItem(jobSourceFilterKey);
+    // Match the source instance, not just its reusable numeric ID.
+    return value==='manual'||/^[1-9]\d*:[a-f0-9]{32}$/.test(value)?value:'';
+  }catch{return '';}
+}
+function rememberJobSourceFilter(value){
+  try{
+    if(value)window.sessionStorage.setItem(jobSourceFilterKey,value);
+    else window.sessionStorage.removeItem(jobSourceFilterKey);
   }catch{/* Filtering still works if browser storage is blocked. */}
 }
 let state=emptyState(), tab='dashboard', currentEdit=null, companyEdit=null, sourceEdit=null, search='', statusFilter='', applicationTypeFilter='', jobSearch='', jobRoute='', jobLinkFilter=readJobLinkFilter(), openOnly=true, generation=0;
@@ -476,13 +491,14 @@ function discovery(){
     jobSourceOptions.push([jobSource,'原选来源已不存在（请重新选择）']);
   }
   const jobSourceField=field('job-filter','source','岗位来源',{kind:'select',value:jobSource,options:jobSourceOptions});
-  qs('select',jobSourceField).addEventListener('change',e=>{jobSource=e.target.value;resetJobLimits();renderJobs(jobList,jobCount);});
+  qs('select',jobSourceField).addEventListener('change',e=>{jobSource=e.target.value;rememberJobSourceFilter(jobSource);resetJobLimits();renderJobs(jobList,jobCount);});
   const sortField=field('job-filter','sort','岗位排序',{kind:'select',value:jobSort,options:[['','默认顺序'],['deadline-asc','截止日期：早到晚']]});
   qs('select',sortField).addEventListener('change',e=>{jobSort=e.target.value;resetJobLimits();renderJobs(jobList,jobCount);});
   const only=node('input');only.type='checkbox';only.checked=openOnly;only.addEventListener('change',()=>{openOnly=only.checked;resetJobLimits();renderJobs(jobList,jobCount);});
   const resetFilters=btn('恢复默认筛选',()=>{
     jobRoute='';jobSearch='';jobLinkFilter='';jobSource='';openOnly=true;
     rememberJobLinkFilter(jobLinkFilter);
+    rememberJobSourceFilter(jobSource);
     qs('select',routeField).value='';
     qs('input',searchField).value='';
     qs('select',linkField).value='';
