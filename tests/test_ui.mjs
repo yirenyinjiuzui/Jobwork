@@ -179,6 +179,13 @@ async function main(){
   assert(missingTimes.includes('No date：截止日期待确认'));
   assert(!missingTimes.includes('Completed'));
   assert(missingTimes.includes('2 项已识别待完成测评'));
+  run(`state.today=[
+    {id:1,company:'Fictional Rebooking',title:'No appointment',status:'interview',reason:'面试安排待确认'},
+    {id:2,company:'Fictional Rebooking',title:'Rebook',status:'interview',reason:'面试安排待确认',next_action:'向招聘方确认是否重新安排面试'}
+  ];render()`);
+  assert(text().includes('确认面试安排'));
+  assert(text().includes('向招聘方确认是否重新安排面试'));
+  assert(!text().includes('准备面试'));
   await run('refresh()');
 
   await click('载入演示记录');assert(text().includes('预留 60 分钟完成网测'));
