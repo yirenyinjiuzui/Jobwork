@@ -74,6 +74,36 @@ const text=()=>byid('content').textContent;
 const submit=async(field)=>{const e=byid(field);const form=nodes(root).find(x=>x.tagName==='form'&&nodes(x).includes(e));assert(form,'form for '+field);form.handlers.submit({preventDefault(){}});for(let i=0;i<100;i++){if(!run('pendingActions'))return;await new Promise(r=>setTimeout(r,15));}throw Error('form timeout');};
 async function main(){
   await run('refresh()');assert(text().includes('今天先做什么'));
+  // The target stays unselected on an ambiguous notice, even when both rows have the same company, title and requisition.
+  const optionsPreview=run(`(() => {
+    const previous=state.applications;
+    state.applications=[
+      {id:71,company:'Fictional Branches',title:'Intern',requisition:'SHARED',location:'Hong Kong',status:'interview'},
+      {id:72,company:'Fictional Branches',title:'Intern',requisition:'SHARED',location:'Shenzhen',status:'assessment'},
+      {id:73,company:'Fictional Branches',title:'Other',location:'Remote',status:'waiting'}
+    ];
+    try { return renderPreview({token:'fake',notice:{confidence:'medium'},match:{ambiguous:true,matches:[71,72]}}); }
+    finally { state.applications=previous; }
+  })()`);
+  const ambiguousTarget=optionsPreview.querySelector('#review-target');
+  assert.equal(ambiguousTarget.value,'');
+  const targetOptions=Object.fromEntries(nodes(ambiguousTarget).filter(x=>x.tagName==='option').map(x=>[x.value,x.textContent]));
+  assert.match(targetOptions[71], /^#71 · Hong Kong · 面试.*SHARED/);
+  assert.match(targetOptions[72], /^#72 · Shenzhen · (测评|笔试).*SHARED/);
+  assert.notEqual(targetOptions[71],targetOptions[72]);
+  assert.match(targetOptions[73],/Remote/);
+  const selectedSummary=optionsPreview.querySelector('#review-selected-target');
+  assert.equal(ambiguousTarget.attrs['aria-describedby'],selectedSummary.id);
+  assert.equal(selectedSummary.textContent,'');
+  ambiguousTarget.value='71';ambiguousTarget.handlers.change();
+  assert.match(selectedSummary.textContent,/^已选投递：#71 · Hong Kong · 面试.*Fictional Branches.*Intern.*SHARED/);
+  ambiguousTarget.value='72';ambiguousTarget.handlers.input();
+  assert.match(selectedSummary.textContent,/^已选投递：#72 · Shenzhen · (测评|笔试)/);
+  assert.doesNotMatch(selectedSummary.textContent,/#71|Hong Kong/);
+  ambiguousTarget.value='__new';ambiguousTarget.handlers.change();
+  assert.equal(selectedSummary.textContent,'');
+  ambiguousTarget.value='';ambiguousTarget.handlers.change();
+  assert.equal(selectedSummary.textContent,'');
   // Hong Kong midnight and inclusive seven/thirty-day boundaries; explicit dates only.
   const syntheticActivity=[
     {status:'closed',submitted_at:'2026-12-09T16:00:00Z'},
