@@ -1,65 +1,111 @@
 name: Publish Jobwork release
 on:
-  push:
-    branches: [main]
-    paths: [VERSION]
   workflow_dispatch:
+    inputs:
+      approved_version:
+        description: "Owner-approved VERSION, without v"
+        required: true
+        type: string
+      approved_sha:
+        description: "Owner-approved main HEAD (40 lowercase hex characters)"
+        required: true
+        type: string
 
 permissions:
-  contents: write
+  contents: read
 concurrency:
-  group: release-${{ github.sha }}
+  group: jobwork-release
   cancel-in-progress: false
+env:
+  VERSION_INPUT: ${{ inputs.approved_version }}
+  SHA_INPUT: ${{ inputs.approved_sha }}
 
 jobs:
-  release:
-    if: github.ref == 'refs/heads/main'
+  verify:
+    if: github.ref == 'refs/heads/main' && github.actor == github.repository_owner && github.triggering_actor == github.repository_owner
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
-      - name: Validate version and run tests
-        shell: bash
-        run: |
-          version=$(cat VERSION)
-          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
-          test "$(jq -r .version extension/manifest.json)" = "$version"
-          test -s "docs/releases/$version.md"
-          grep -Fq "$version" README.md
-          grep -Fq "$version" web/index.html
-          python -m unittest discover -s tests
-          node --test tests/test_*.mjs
-      - name: Build and verify packages
-        shell: bash
-        run: |
-          out="$RUNNER_TEMP/jobwork-release"
-          python tools/build_release.py --output "$out"
-          python tools/package_parts.py "$out/job-workbench-v$(cat VERSION).zip"
-          (cd "$out" && sha256sum -c SHA256SUMS.txt)
-      - name: Publish packages at this commit
+      - name: Validate exact release candidate
         env:
           GH_TOKEN: ${{ github.token }}
         shell: bash
         run: |
-          version=$(cat VERSION)
-          tag="v$version"
+          set -euo pipefail
+          [[ "$SHA_INPUT" =~ ^[0-9a-f]{40}$ && "$VERSION_INPUT" =~ ^1\.[0-9]+\.[0-9]+$ ]]
+          test "$SHA_INPUT" = "$GITHUB_SHA"
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)" = "$GITHUB_SHA"
+          test "$(cat VERSION)" = "$VERSION_INPUT"
+          test "$(jq -r .version extension/manifest.json)" = "$VERSION_INPUT"
+          test -s "docs/releases/$VERSION_INPUT.md"
+          grep -Fq "$VERSION_INPUT" README.md
+          grep -Fq "$VERSION_INPUT" web/index.html
+      - name: Test and package with read-only access
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -m unittest discover -s tests
+          node --test tests/test_*.mjs
           out="$RUNNER_TEMP/jobwork-release"
+          python tools/build_release.py --output "$out"
+          python tools/package_parts.py "$out/job-workbench-v$VERSION_INPUT.zip"
+          (cd "$out" && sha256sum -c SHA256SUMS.txt)
+          cp "docs/releases/$VERSION_INPUT.md" "$RUNNER_TEMP/release-notes.md"
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: verified-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/jobwork-release
+            ${{ runner.temp }}/release-notes.md
+          if-no-files-found: error
+          retention-days: 1
+
+  publish:
+    needs: verify
+    if: github.ref == 'refs/heads/main' && github.actor == github.repository_owner && github.triggering_actor == github.repository_owner
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6
+        with:
+          name: verified-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/verified
+      - name: Publish only the approved build
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/verified/jobwork-release"
+          tag="v$VERSION_INPUT"
+          test "$SHA_INPUT" = "$GITHUB_SHA"
+          test "$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)" = "$SHA_INPUT"
+          (cd "$out" && sha256sum -c SHA256SUMS.txt)
+          test -f "$out/job-workbench-$tag.zip"
           if draft=$(gh release view "$tag" --json isDraft --jq .isDraft 2>/dev/null); then
             if [ "$draft" = false ]; then
-              test "$(gh api "repos/$GITHUB_REPOSITORY/commits/$tag" --jq .sha)" = "$GITHUB_SHA"
+              test "$(gh api "repos/$GITHUB_REPOSITORY/commits/$tag" --jq .sha)" = "$SHA_INPUT"
               gh release download "$tag" --dir "$RUNNER_TEMP/published"
               (cd "$RUNNER_TEMP/published" && sha256sum -c SHA256SUMS.txt)
               exit 0
             fi
-            test "$(gh release view "$tag" --json targetCommitish --jq .targetCommitish)" = "$GITHUB_SHA"
+            test "$(gh release view "$tag" --json targetCommitish --jq .targetCommitish)" = "$SHA_INPUT"
           else
-            existing=$(git ls-remote --tags origin "refs/tags/$tag")
-            if [ -n "$existing" ]; then
-              test "$(gh api "repos/$GITHUB_REPOSITORY/commits/$tag" --jq .sha)" = "$GITHUB_SHA"
-            fi
-            gh release create "$tag" --draft --target "$GITHUB_SHA" \
-              --title "求职工作台 $version" --notes-file "docs/releases/$version.md"
+            gh release create "$tag" --draft --target "$SHA_INPUT" \
+              --title "求职工作台 $VERSION_INPUT" --notes-file "$RUNNER_TEMP/verified/release-notes.md"
           fi
           gh release upload "$tag" "$out"/* --clobber
+          test "$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)" = "$SHA_INPUT"
+          tags=$(gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/$tag")
+          if jq -e --arg ref "refs/tags/$tag" 'any(.[]; .ref == $ref)' <<<"$tags" >/dev/null; then
+            test "$(gh api "repos/$GITHUB_REPOSITORY/commits/$tag" --jq .sha)" = "$SHA_INPUT"
+          fi
           gh release edit "$tag" --draft=false
+          test "$(gh api "repos/$GITHUB_REPOSITORY/commits/$tag" --jq .sha)" = "$SHA_INPUT"
