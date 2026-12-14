@@ -360,7 +360,7 @@ function dashboard(){
   const counts=node('div','stats',[[todos.length,'当前待办'],[active,'推进中的投递'],[unreadCount,'未读开招提醒']].map(([n,name])=>node('div','stat',node('b','',n),node('span','',name))));
   const taskRows=todos.map(a=>{
     const why=typeof a.reason==='string'?a.reason:'';
-    const target=(['submitted','waiting'].includes(a.status)?'跟进投递进展':a.next_action)||({assessment:'查看网测要求',interview:'准备面试',saved:'决定是否投递'}[a.status]||'查看进展');
+    const target=(['submitted','waiting'].includes(a.status)?'跟进投递进展':a.next_action)||({assessment:'查看网测要求',interview:a.interview_at?'准备面试':'确认面试安排',saved:'决定是否投递'}[a.status]||'查看进展');
     return row([node('strong','',target),shortMeta(a.company,a.title),shortMeta(why||null,deadlineStamp(a),stamp(a,'interview_at','面试'),stamp(a,'follow_up_on','跟进')),dashboardAssessments(a),badge(statusName(a.status),a.status)],calendarLink(a),btn('看记录',()=>goTrack(a),'small'));
   });
   const alertRows=alerts.map(n=>row([node('strong','',n.title||'岗位更新'),n.read?null:' ',n.read?null:badge('新','active'),n.body?paragraph(n.body,'meta'):null,shortMeta(n.created_at?niceDate(n.created_at):'')],link('原始入口',n.url,'btn small'),n.read?null:btn('标为已读',()=>mutate('/api/notifications/read',{id:n.id},'已标为已读。'),'small')));
