@@ -1075,11 +1075,14 @@ function noticeCard(app){
     },'解析并预览');
   return card('导入招聘通知',paragraph('不会连接邮箱或发消息。解析结果可能不准，确认之后才写入台账。','meta'),noticeEntry,previewHolder);
 }
+function noticeTargetLabel(a){
+  return [`#${a.id} ${a.company} / ${a.title}`,a.requisition,a.location,statusLabels[a.status]].filter(Boolean).join(' · ');
+}
 function renderPreview({token,notice:n,match:m,retained_reply_deadlines:retained={}}){
   if(!n||!token)throw new Error('没有收到有效的预览结果。');
   const rows=state.applications||[];
   const options=n.assessment_completion?[['','请选择对应的已有投递']]:[['','请选择对应岗位或新建'],['__new','新建投递记录']];
-  options.push(...rows.map(a=>[String(a.id),a.company+' / '+a.title+(a.requisition?' · '+a.requisition:'')]));
+  options.push(...rows.map(a=>[String(a.id),noticeTargetLabel(a)]));
   const exact=rows.find(a=>equalId(a.id,m?.match_id));
   const selection=exact&&!m?.ambiguous?String(exact.id):'';
   const title=node('h3','','确认本次导入');title.tabIndex=-1;
@@ -1099,7 +1102,7 @@ function renderPreview({token,notice:n,match:m,retained_reply_deadlines:retained
     replyHint.textContent=show?'新通知没有回复期限。默认保留台账中的旧期限（香港时间）：'+fieldDate(deadline)+'。仅在确认旧期限不再适用时清除。':'';
   }
   const section=node('section','details',title,
-    paragraph(exact?'建议关联：'+exact.company+' / '+exact.title:'当前没有自动匹配。','meta'),
+    paragraph(selection?'建议关联：'+noticeTargetLabel(exact):'当前没有自动匹配。','meta'),
     shortMeta(({high:'提取置信度：高',medium:'提取置信度：中',low:'提取置信度：低'})[n.confidence],n.received_at?'通知发送时间 '+niceDate(n.received_at):''),
     n.timing_evidence?paragraph('发送：'+(n.timing_evidence.sent_at||'未知')+'；预约：'+(n.timing_evidence.event_at||'未识别')+'；实际投递：'+n.timing_evidence.applications.map(a=>'#'+a.id+' '+(a.submitted_at||'未知')).join(' / '),'meta'):null,
     warning.length?node('div','notice warn',warning.join('\n')):null,
@@ -1125,7 +1128,7 @@ function renderPreview({token,notice:n,match:m,retained_reply_deadlines:retained
         if(create&&(!d.company||!d.title))throw new Error('新建记录至少需要公司和岗位名称。');
         if(!create&&exact&&!equalId(exact.id,d.target)){
           const chosen=rows.find(a=>equalId(a.id,d.target));
-          if(!window.confirm('通知建议关联「'+exact.title+'」，你选了「'+chosen?.title+'」。确认写入所选记录？'))return;
+          if(!chosen||!window.confirm('通知建议关联「'+noticeTargetLabel(exact)+'」，你选了「'+noticeTargetLabel(chosen)+'」。确认写入所选记录？'))return;
         }
         syncReplyChoice(f);
         const overrides={};
