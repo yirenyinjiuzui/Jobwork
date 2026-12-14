@@ -49,6 +49,37 @@ class API(unittest.TestCase):
             self.assertEqual(e.code,expect)
             return json.load(e)
 
+    def test_cancelled_interview_todo_requests_new_arrangement_until_rescheduled(self):
+        identity=dict(company='Fictional Rebooking',title='Intern',requisition='REBOOK-1')
+        add=lambda req, **attrs: self.post('/api/application',dict(identity, requisition=req,
+            status='interview',submitted_at='2026-12-01',**attrs))['application']
+        cancelled=add('REBOOK-1',interview_at='2099-12-20 15:00',interview_reply_by='2099-12-19')
+        other=add('REBOOK-2',interview_at='2099-12-20 15:00')
+        undated=add('REBOOK-3')
+        def receive(text, date):
+            preview=self.post('/api/notice/preview',dict(identity,text=text,received_at=date))
+            self.assertEqual(preview['match']['match_id'],cancelled['id'])
+            return self.post('/api/notice/apply',dict(token=preview['token'],application_id=cancelled['id']))
+        def todo(app):
+            return next(row for row in self.get('/api/state')['today'] if row['id']==app['id'])
+
+        receive('Your interview has been cancelled.', '2026-12-15 09:00')
+        task=todo(cancelled)
+        self.assertEqual(task['status'],'interview')
+        self.assertFalse(task['interview_at'])
+        self.assertFalse(task['interview_reply_by'])
+        self.assertIn('重新安排面试',task['next_action'])
+        self.assertEqual(task['reason'],'面试安排待确认')
+        self.assertEqual(todo(undated)['reason'],'面试安排待确认')
+        self.assertIn('待参加面试',todo(other)['reason'])
+        with self.assertRaises(HTTPError) as no_calendar:
+            urlopen(self.url+f"/api/calendar?id={cancelled['id']}",timeout=4)
+        self.assertEqual(no_calendar.exception.code,400)
+        receive('Interview rescheduled. Date/Time: 2099-12-22 15:00 HKT.', '2026-12-16 09:00')
+        self.assertIn('待参加面试',todo(cancelled)['reason'])
+        self.assertEqual(todo(cancelled)['interview_at'],'2099-12-22T15:00+08:00')
+        self.assertEqual(todo(other)['interview_at'],other['interview_at'])
+
     def test_application_field_guard_preserves_other_changes_and_rejects_stale_edits(self):
         save=lambda d,**kw:self.post('/api/application',d,**kw)
         app=save(dict(company='Synthetic concurrent edits',title='Intern',status='interview',
