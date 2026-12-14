@@ -1076,7 +1076,8 @@ function noticeCard(app){
   return card('导入招聘通知',paragraph('不会连接邮箱或发消息。解析结果可能不准，确认之后才写入台账。','meta'),noticeEntry,previewHolder);
 }
 function noticeTargetLabel(a){
-  return [`#${a.id} ${a.company} / ${a.title}`,a.requisition,a.location,statusLabels[a.status]].filter(Boolean).join(' · ');
+  return [`#${a.id}`,a.location||'地点未填',statusLabels[a.status]||'状态未知',
+    a.company+' / '+a.title,a.requisition].filter(Boolean).join(' · ');
 }
 function renderPreview({token,notice:n,match:m,retained_reply_deadlines:retained={}}){
   if(!n||!token)throw new Error('没有收到有效的预览结果。');
@@ -1088,6 +1089,16 @@ function renderPreview({token,notice:n,match:m,retained_reply_deadlines:retained
   const title=node('h3','','确认本次导入');title.tabIndex=-1;
   const warning=[...(Array.isArray(n.warnings)?n.warnings:[]),m?.ambiguous?(m.reason||'匹配不明确，必须由你复核。'):!selection?'没有自动关联，请核对要写入的岗位。':''].filter(Boolean);
   const oldVals={company:plain(n.company),title:plain(n.title),requisition:plain(n.requisition),status:n.has_explicit_status===false?'':plain(n.status),deadline:fieldDate(n.deadline),interview_at:fieldDate(n.interview_at),interview_reply_by:fieldDate(n.interview_reply_by),next_action:plain(n.next_action)};
+  const targetField=field('review','target','写入哪个岗位',{kind:'select',value:selection,required:true,full:true,options});
+  const targetSummary=paragraph('','meta');
+  targetSummary.id='review-selected-target';targetSummary.setAttribute('role','status');
+  targetField.querySelector('select').setAttribute('aria-describedby',targetSummary.id);
+  targetField.append(targetSummary);
+  function syncTargetSummary(f){
+    const chosen=rows.find(a=>equalId(a.id,f.elements.target.value));
+    targetSummary.hidden=!chosen;
+    targetSummary.textContent=chosen?'已选投递：'+noticeTargetLabel(chosen):'';
+  }
   const replyHint=paragraph('','meta');replyHint.id='review-retained-reply';replyHint.setAttribute('role','status');
   const replyChoice=node('div','field full',replyHint,
     field('review','clear_interview_reply','清除旧的面试回复期限',{kind:'checkbox',value:'yes'}));
@@ -1109,7 +1120,7 @@ function renderPreview({token,notice:n,match:m,retained_reply_deadlines:retained
     n.notes?paragraph(Array.isArray(n.notes)?n.notes.join('；'):n.notes,'meta'):null,
     Array.isArray(n.evidence)&&n.evidence.length?details('判断证据（仅文本，不打开邮件资源）',list(n.evidence.map(e=>row(paragraph(e.source+' / '+({company:'公司',title:'岗位',requisition:'编号',status:'状态'}[e.field]||e.field)+'：'+(e.field==='status'?(statusLabels[e.value]||e.value)+' · ':'')+e.quote))))):null,
     form(node('div','fields',
-      field('review','target','写入哪个岗位',{kind:'select',value:selection,required:true,full:true,options}),
+      targetField,
       field('review','company','提取到的公司',{value:oldVals.company}),
       field('review','title','提取到的岗位',{value:oldVals.title}),
       field('review','requisition','提取到的编号',{value:oldVals.requisition}),
@@ -1149,9 +1160,14 @@ function renderPreview({token,notice:n,match:m,retained_reply_deadlines:retained
   const reviewForm=section.querySelector('form');
   for(const key of ['target','status','interview_at','interview_reply_by']){
     const control=reviewForm.elements[key];
-    control.addEventListener('input',()=>syncReplyChoice(reviewForm,true));
-    control.addEventListener('change',()=>syncReplyChoice(reviewForm,true));
+    const sync=()=>{
+      if(key==='target')syncTargetSummary(reviewForm);
+      syncReplyChoice(reviewForm,true);
+    };
+    control.addEventListener('input',sync);
+    control.addEventListener('change',sync);
   }
+  syncTargetSummary(reviewForm);
   syncReplyChoice(reviewForm,true);
   return section;
 }
