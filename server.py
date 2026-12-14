@@ -230,6 +230,9 @@ class Handler(BaseHTTPRequestHandler):
                 raise ValueError('无效的实际投递日期筛选')
             return value
         start, end=filter_date('submitted_from'),filter_date('submitted_to')
+        submission_date=query.get('submission_date',[''])[0]
+        if submission_date not in ('','unknown') or (submission_date and (start or end)):
+            raise ValueError('待核对投递日期筛选不能与日期范围合用')
         if start and end and start>end:
             raise ValueError('起始日期不能晚于结束日期')
         if career_type and career_type not in TYPES:
@@ -242,14 +245,15 @@ class Handler(BaseHTTPRequestHandler):
         # JavaScript whitespace includes BOM but not Python-only control separators.
         terms=[term for term in re.split(r'[ \t\n\r\v\f\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]+',normalize(search)) if term]
         def matches_submission_date(row):
-            if not (start or end):
+            if not (start or end or submission_date):
                 return True
-            if (row.get('date_precision') or {}).get('submitted_at')=='estimated':
-                return False
-            day=valid_submission_date(row.get('submitted_at'))
+            estimated=(row.get('date_precision') or {}).get('submitted_at')=='estimated'
+            day='' if estimated else valid_submission_date(row.get('submitted_at'))
+            if submission_date=='unknown':
+                return row['status']!='saved' and not day
             return bool(day and (not start or day>=start) and (not end or day<=end))
 
-        active=bool(status or career_type or terms or start or end)
+        active=bool(status or career_type or terms or start or end or submission_date)
         if active:
             rows=[row for row in rows if (not status or row['status']==status)
                   and (not career_type or row['career_type']==career_type)
