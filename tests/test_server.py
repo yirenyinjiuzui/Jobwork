@@ -66,6 +66,35 @@ class API(unittest.TestCase):
         still_current=next(a for a in self.get('/api/state')['applications'] if a['id']==id)
         self.assertEqual(merged,still_current)
 
+    def test_unknown_submission_date_export_excludes_saved_and_confirmed_dates(self):
+        rows=[
+            ('Unrecorded','interview','', '2026-12-18 09:00'),
+            ('Estimate','interview','2026-12-04','2026-12-18 10:00'),
+            ('Confirmed','interview','2026-12-04','2026-12-18 11:00'),
+            ('Not yet submitted','saved','',''),
+        ]
+        for title,status,submitted_at,interview_at in rows:
+            app=self.post('/api/application',dict(company='Fictional Missing Date',title=title,status=status,
+                submitted_at=submitted_at,interview_at=interview_at,career_type='intern'))['application']
+            if title=='Estimate':
+                with self.store.connect(True) as db:
+                    db.execute('UPDATE applications SET date_precision=? WHERE id=?',
+                        (json.dumps({'submitted_at':'estimated','interview_at':'exact'}),app['id']))
+        before=self.get('/api/state')['applications']
+        for endpoint in ('/api/export','/api/calendar/filtered'):
+            query='?q=Fictional+Missing+Date&career_type=intern&submission_date=unknown'
+            with urlopen(self.url+endpoint+query,timeout=4) as r:
+                body=r.read().decode('utf-8-sig').replace('\r\n ','')
+            self.assertIn('Unrecorded',body)
+            self.assertIn('Estimate',body)
+            self.assertNotIn('Confirmed',body)
+            self.assertNotIn('Not yet submitted',body)
+            for params in ('?submission_date=unsupported','?submission_date=unknown&submitted_from=2026-12-01'):
+                with self.assertRaises(HTTPError) as error:
+                    urlopen(self.url+endpoint+params,timeout=4)
+                self.assertEqual(error.exception.code,400)
+        self.assertEqual(self.get('/api/state')['applications'],before)
+
     def test_recent_confirmed_notice_index_is_bounded_and_read_only(self):
         with tempfile.TemporaryDirectory() as folder:
             store=Store(Path(folder)/'recent.sqlite3')
