@@ -282,6 +282,55 @@ class API(unittest.TestCase):
         self.assertIn('面试 2026-12-08T14:00+08:00',latest['notes'])
         self.assertNotIn('复核时手动',latest['notes'])
 
+    def test_cancellation_with_a_date_requires_review_in_paste_and_eml(self):
+        identity=dict(company='Fictional Quiet Harbor',title='QA Intern',requisition='CANCEL-14')
+        app=self.post('/api/application',dict(**identity,status='interview',
+            submitted_at='2026-12-01 09:00',interview_at='2026-12-17 15:00',interview_reply_by='2026-12-16'))['application']
+        id=app['id']
+        cases=[]
+        for date_text in ('2026-12-18 14:00 HKT', '2026-12-18 14:00 CST',
+                          '2026-12-18 14:00 GMT+29:00', '2026-02-30 14:00 HKT',
+                          '2026-12-18 29:00 HKT'):
+            body='Your interview has been cancelled.\nDate/Time: '+date_text+'.'
+            eml=EmailMessage()
+            eml['Subject']='Interview cancelled'
+            eml['Date']='Tue, 15 Dec 2026 09:30:00 +0800'
+            eml.set_content('Company: '+identity['company']+'\nRole: '+identity['title']+
+                '\nJob ID: '+identity['requisition']+'\n'+body)
+            cases.extend([(date_text,dict(text=body,received_at='2026-12-15 09:00')),
+                          (date_text,dict(eml_base64=b64encode(eml.as_bytes()).decode()))])
+        for i,(date_text,data) in enumerate(cases,1):
+            with self.subTest(i=i):
+                preview=self.post('/api/notice/preview',dict(**identity,**data))
+                notice=preview['notice']
+                self.assertTrue(notice.get('requires_review'))
+                self.assertFalse(notice['interview_at'])
+                self.assertFalse(notice['interview_cancelled'])
+                self.assertIn('取消和日期',notice['notes'])
+                self.assertIsNone(preview['match']['match_id'])
+                self.post('/api/notice/apply',dict(token=preview['token'],application_id=id),expect=400)
+                result=self.post('/api/notice/apply',dict(token=preview['token'],application_id=id,
+                    overrides={'review_confirmed':True}))
+                self.assertFalse(result['applied'])
+                self.assertEqual(result['application'],app)
+                history=self.get(f'/api/history?id={id}')
+                self.assertEqual(len(history),i)
+                self.assertEqual(history[0]['applied'],0)
+                self.assertTrue(any(date_text in e['quote'] for e in notice['evidence']))
+                self.assertTrue(any(date_text in h['notes'] and not h['applied'] for h in history))
+                with urlopen(self.url+f'/api/calendar?id={id}',timeout=4) as stream:
+                    exported=stream.read().decode()
+                self.assertIn('DTSTART:20261217T070000Z',exported)
+                self.assertNotIn('DTSTART:20261218T060000Z',exported)
+
+        plain=self.post('/api/notice/preview',dict(**identity,text='Your interview has been cancelled.',
+            received_at='2026-12-16 12:00'))
+        self.assertTrue(plain['notice']['interview_cancelled'])
+        applied=self.post('/api/notice/apply',dict(token=plain['token'],application_id=id))
+        self.assertEqual(applied['application']['status'],'interview')
+        self.assertEqual(applied['application']['interview_at'],'')
+        self.assertEqual(applied['application']['interview_reply_by'],'')
+
     def test_conflicting_timezone_preview_and_confirmation_preserve_original_slot(self):
         identity=dict(company='Fictional Zone Check',title='Software Intern',requisition='TZ16-RECHECK')
         app=self.post('/api/application',dict(**identity,status='submitted',submitted_at='2026-11-01T10:00+08:00'))['application']
