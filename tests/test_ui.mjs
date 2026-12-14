@@ -1059,7 +1059,27 @@ async function main(){
   assert.equal(document.activeElement,byid('app-filter-search'));
   assert.equal(byid('app-title').value,'Unsaved date filter draft');
   assert.deepEqual((await run("request('/api/state')")).applications,ledgerBeforeDate);
+  run("search='Sort Fixture';render()");
+  const dateMode=byid('app-filter-submission-date');
+  const afterDateDraft=byid('app-title');
+  afterDateDraft.value='Draft remains during completeness filtering';
+  dateMode.value='unknown';
+  dateMode.handlers.change({target:dateMode});
+  assert.deepEqual(sortedTitles(),['Unknown']);
+  assert.equal(facet('all').textContent,'全部 1');
+  assert.equal(byid('app-filter-submitted-from').disabled,true);
+  assert.equal(byid('app-filter-submitted-to').disabled,true);
+  const missingCsv=nodes(byid('application-results')).find(n=>n.tagName==='a'&&n.textContent==='导出筛选结果 CSV（1 条）');
+  assert.equal(new URL(missingCsv.href).searchParams.get('submission_date'),'unknown');
+  const missingText=await (await fetch(missingCsv.href)).text();
+  assert(missingText.includes('Unknown')&&!missingText.includes('Morning'));
   await click('列表');
+  assert.deepEqual(sortedTitles(),['Unknown']);
+  await click('清除筛选');
+  assert.equal(dateMode.value,'');
+  assert.equal(byid('app-filter-submitted-from').disabled,false);
+  assert.equal(afterDateDraft.value,'Draft remains during completeness filtering');
+  assert.deepEqual((await run("request('/api/state')")).applications,ledgerBeforeDate);
   const scheduledFixtures=[];
   for(const [title,fields] of [
     ['Closed old',{status:'closed',deadline:'2026-11-01'}],
