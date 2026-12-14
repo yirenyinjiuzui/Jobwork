@@ -404,6 +404,19 @@ def parse_notice(text, received_at=None, source_url='', company='', title='', re
     return notice
 
 
+def _interview_date_mentions(text):
+    """Bounded raw evidence, even when a date or time zone fails validation."""
+    previous = ''
+    for raw in text.splitlines():
+        line = unicodedata.normalize('NFKC', raw)
+        if (_EVENT.search(line) or re.search(r'(?:date|time|日期|时间|時間)\s*[:：]', line, re.I)
+                or (not _DEADLINE.search(line) and _EVENT.search(previous))):
+            hit = next((m for exp in _DATES if (m := exp.search(line))), None)
+            if hit:
+                yield line[max(0, hit.start()-30):hit.end()+65]
+        previous = line.strip()
+
+
 def _parse_text(text, received_at=None, source_url='', company='', title='', requisition=''):
     original = _clean(text)
     active = _strip_history(unicodedata.normalize('NFKC', original))
@@ -425,7 +438,8 @@ def _parse_text(text, received_at=None, source_url='', company='', title='', req
     # A template may repeat the cancelled appointment in its Date/Time
     # section. Do not treat it as a replacement or clear a different slot.
     cancellation_date_conflict = cancellation and (bool(dates['interview_at'])
-        or '检测到多个可能的面试时间，请手动确认。' in date_warnings)
+        or '检测到多个可能的面试时间，请手动确认。' in date_warnings
+        or next(_interview_date_mentions(active), None) is not None)
     if cancellation_date_conflict:
         warnings.append(_CANCELLATION_DATE_REVIEW)
         status, explicit, confidence = 'waiting', False, 'low'
@@ -666,7 +680,8 @@ def _parse_notice_parts(parts, received_at, source_url, company, title, requisit
         elif len(vals) == 1:
             value = next(iter(vals)); notice[field] = value
             notice['date_precision'][field] = next(p['date_precision'][field] for p in candidates if p[field] == value)
-    if any(p['interview_cancelled'] for p in candidates) and notice['interview_at']:
+    if any(p['interview_cancelled'] for p in candidates) and (notice['interview_at']
+            or any(next(_interview_date_mentions(p['text']), None) for p in parts)):
         reasons.append(_CANCELLATION_DATE_REVIEW)
     assessment_relative = 'assessment' in states and any(_RELATIVE.search(p['text']) for p in parts)
     assessment_ids = {}
@@ -690,11 +705,9 @@ def _parse_notice_parts(parts, received_at, source_url, company, title, requisit
         # excerpts so the user can tell which date needs verification.
         dates_to_review = []
         for part in parts:
-            for line in part['text'].splitlines():
-                for start, end, value, _, _ in _date_hits(line, _utc(received_at)):
-                    if value:
-                        dates_to_review.append({'source':part['source'],'field':'日期待核对','value':value,
-                            'quote':line[max(0,start-30):end+40]})
+            for quote in _interview_date_mentions(part['text']):
+                dates_to_review.append({'source':part['source'],'field':'日期待核对','value':quote,
+                    'quote':quote})
                 if len(dates_to_review) >= 3:
                     break
             if len(dates_to_review) >= 3:

@@ -258,15 +258,19 @@ class API(unittest.TestCase):
         app=self.post('/api/application',dict(**identity,status='interview',
             submitted_at='2026-12-01 09:00',interview_at='2026-12-17 15:00',interview_reply_by='2026-12-16'))['application']
         id=app['id']
-        body='Your interview has been cancelled.\nDate/Time: 2026-12-18 14:00 HKT.'
-        eml=EmailMessage()
-        eml['Subject']='Interview cancelled'
-        eml['Date']='Tue, 15 Dec 2026 09:30:00 +0800'
-        eml.set_content('Company: '+identity['company']+'\nRole: '+identity['title']+
-            '\nJob ID: '+identity['requisition']+'\n'+body)
-        cases=[dict(text=body,received_at='2026-12-15 09:00'),
-               dict(eml_base64=b64encode(eml.as_bytes()).decode())]
-        for i,data in enumerate(cases,1):
+        cases=[]
+        for date_text in ('2026-12-18 14:00 HKT', '2026-12-18 14:00 CST',
+                          '2026-12-18 14:00 GMT+29:00', '2026-02-30 14:00 HKT',
+                          '2026-12-18 29:00 HKT'):
+            body='Your interview has been cancelled.\nDate/Time: '+date_text+'.'
+            eml=EmailMessage()
+            eml['Subject']='Interview cancelled'
+            eml['Date']='Tue, 15 Dec 2026 09:30:00 +0800'
+            eml.set_content('Company: '+identity['company']+'\nRole: '+identity['title']+
+                '\nJob ID: '+identity['requisition']+'\n'+body)
+            cases.extend([(date_text,dict(text=body,received_at='2026-12-15 09:00')),
+                          (date_text,dict(eml_base64=b64encode(eml.as_bytes()).decode()))])
+        for i,(date_text,data) in enumerate(cases,1):
             with self.subTest(i=i):
                 preview=self.post('/api/notice/preview',dict(**identity,**data))
                 notice=preview['notice']
@@ -283,7 +287,8 @@ class API(unittest.TestCase):
                 history=self.get(f'/api/history?id={id}')
                 self.assertEqual(len(history),i)
                 self.assertEqual(history[0]['applied'],0)
-                self.assertIn('2026-12-18 14:00 HKT',history[0]['notes'])
+                self.assertTrue(any(date_text in e['quote'] for e in notice['evidence']))
+                self.assertTrue(any(date_text in h['notes'] and not h['applied'] for h in history))
                 with urlopen(self.url+f'/api/calendar?id={id}',timeout=4) as stream:
                     exported=stream.read().decode()
                 self.assertIn('DTSTART:20261217T070000Z',exported)
