@@ -874,6 +874,11 @@ def prioritize(apps, clock=None):
             # Prefer a future action over an expired one, then the earlier date.
             if slot and (not due or (slot<now_hk,slot)<=(due<now_hk,due)):
                 due, due_field=slot, 'interview_at'
+            if not due:
+                # A cancelled or not-yet-scheduled interview is actionable,
+                # but there is no appointment to attend.
+                ranked.append((1,float('inf'),row['id'],{**row,'reason':'面试安排待确认'}))
+                continue
         if status=='saved' and not due:
             continue
         if due and due<now_hk and status=='saved':
