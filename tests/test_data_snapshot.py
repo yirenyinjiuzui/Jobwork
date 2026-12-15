@@ -108,7 +108,7 @@ class SnapshotTests(unittest.TestCase):
   invalid=self.root/'corrupt.sqlite3';invalid.write_bytes(b'invalid sqlite')
   self.assertNotEqual(run('verify',str(invalid),'--expected-sha256',hashlib.sha256(invalid.read_bytes()).hexdigest()).returncode,0)
   unintended=self.root/'never create.sqlite3'
-  self.assertNotEqual(run('restore',str(self.dst),str(unintended),'--expected-sha256',expected).returncode,0)
+  self.assertNotEqual(run('backup',str(self.dst),str(unintended),'--expected-sha256',expected).returncode,0)
   self.assertFalse(unintended.exists())
   for path in (self.dst,other):
    self.assertEqual(path.read_bytes(),before[path.name])
@@ -117,4 +117,57 @@ class SnapshotTests(unittest.TestCase):
  def test_existing_backup_unchanged_after_restore(self):
   snapshot(self.src,self.dst);before=self.dst.read_bytes();snapshot(self.dst,self.root/'restore.sqlite3');self.assertEqual(before,self.dst.read_bytes())
 
-if __name__=='__main__':unittest.main()
+
+ def test_restore_with_expected_checksum_selects_exact_backup(self):
+  self.store.save_application(dict(company='Fictional Snapshot A',title='Intern'))
+  expected=snapshot(self.src,self.dst)['sha256']
+  source_b=self.root/'source B.sqlite3'
+  Store(source_b).save_application(dict(company='Fictional Snapshot B',title='Intern'))
+  backup_b=self.root/'备份 [乙].sqlite3'
+  snapshot(source_b,backup_b)
+  original={p:p.read_bytes() for p in (self.dst,backup_b)}
+  script=Path(__file__).resolve().parents[1]/'launch.py'
+  def run(*args,input=None):
+   return subprocess.run([sys.executable,'-B',str(script),'--data-tools',*args],input=input,text=True,capture_output=True)
+  target=self.root/'还原 [新].sqlite3'
+  wrong=run('restore',str(backup_b),str(target),'--expected-sha256',expected)
+  self.assertNotEqual(wrong.returncode,0)
+  self.assertIn('SHA256 does not match',wrong.stderr)
+  self.assertNotIn('SUCCESS',wrong.stdout)
+  self.assertFalse([p for p in self.root.iterdir() if p.name.startswith(target.name)])
+  for invalid in ('','g'*64):
+   self.assertIn('64 hexadecimal',run('restore',str(self.dst),str(target),'--expected-sha256',invalid).stderr)
+   self.assertFalse(target.exists())
+  correct=run('restore',str(self.dst),str(target),'--expected-sha256',expected.upper())
+  self.assertEqual(correct.returncode,0,correct.stderr)
+  self.assertIn('SUCCESS',correct.stdout)
+  self.assertIn('Source backup SHA256 matches',correct.stdout)
+  self.assertEqual(Store(target).applications()[0]['company'],'Fictional Snapshot A')
+  target_bytes=target.read_bytes()
+  self.assertNotEqual(run('restore',str(self.dst),str(target),'--expected-sha256',expected).returncode,0)
+  self.assertEqual(target.read_bytes(),target_bytes)
+  interactive=self.root/'还原 [菜单].sqlite3'
+  result=run(input=f'5\n{self.dst}\n{interactive}\n{expected}\n')
+  self.assertEqual(result.returncode,0,result.stderr)
+  self.assertEqual(Store(interactive).applications()[0]['company'],'Fictional Snapshot A')
+  for path,before in original.items():
+   self.assertEqual(path.read_bytes(),before)
+   self.assertEqual([p for p in self.root.iterdir() if p.name.startswith(path.name)],[path])
+
+ def test_restore_uses_same_bytes_that_were_checked(self):
+  from unittest.mock import patch
+  from data_snapshot import restore_verified
+  self.store.save_application(dict(company='Fictional verified',title='Intern'))
+  expected=snapshot(self.src,self.dst)['sha256']
+  other=self.root/'other.sqlite3'
+  Store(other).save_application(dict(company='Fictional replacement',title='Intern'))
+  target=self.root/'restored.sqlite3'
+  def restore_after_external_replacement(verified_copy,destination):
+   other.replace(self.dst)
+   return snapshot(verified_copy,destination)
+  with patch('data_snapshot.snapshot',side_effect=restore_after_external_replacement):
+   restore_verified(self.dst,target,expected)
+  self.assertEqual(Store(target).applications()[0]['company'],'Fictional verified')
+  self.assertEqual(Store(self.dst).applications()[0]['company'],'Fictional replacement')
+
+if __name__=="__main__":unittest.main()
