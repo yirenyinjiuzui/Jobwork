@@ -124,6 +124,25 @@ class NoticeTests(unittest.TestCase):
         combined=self.parse('Interview invitation. Application deadline: 2026-11-25. Please reply by 2026-11-28. Date/Time: 2026-11-29.')
         self.assertEqual((combined['deadline'],combined['interview_reply_by'],combined['interview_at']),('2026-11-25','2026-11-28','2026-11-29'))
 
+    def test_timezone_belongs_to_its_own_date_on_shared_line(self):
+        for body, field in (
+            ('Date/Time: 2026-12-01 09:00, RSVP by 2026-12-02 10:00 UTC.', 'interview_at'),
+            ('Application deadline: 2026-12-01 09:00, RSVP by 2026-12-02 10:00 UTC.', 'deadline'),
+            ('Date/Time: 2026-12-01 09:00-09:45, RSVP by 2 December 2026 10:00 UTC.', 'interview_at'),
+        ):
+            with self.subTest(body=body):
+                notice = self.parse('Interview invitation. '+body)
+                self.assertEqual(notice[field], '2026-12-01T09:00+08:00')
+                self.assertEqual(notice['date_precision'][field], 'estimated')
+                self.assertEqual(notice['interview_reply_by'], '2026-12-02T18:00+08:00')
+                self.assertEqual(notice['date_precision']['interview_reply_by'], 'exact')
+                self.assertIn('未写明时区', notice['notes'])
+        own_zone = self.parse('Interview invitation. Date/Time: 2026-12-01 09:00-09:45 UTC, '
+                              'RSVP by 2026-12-02 10:00 HKT.')
+        self.assertEqual(own_zone['interview_at'], '2026-12-01T17:00+08:00')
+        self.assertEqual(own_zone['date_precision']['interview_at'], 'exact')
+        self.assertEqual(own_zone['interview_reply_by'], '2026-12-02T10:00+08:00')
+
     def test_relative_extension_overrides_original_deadline(self):
         old = self.parse('Online assessment deadline 2026-11-19 09:00 HKT', '2026-11-16T12:00:00+08:00')
         new = self.parse('Online assessment: you have not completed the assessment. Please complete within another 48 hours.')

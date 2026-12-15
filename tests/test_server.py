@@ -472,6 +472,30 @@ class API(unittest.TestCase):
                     self.assertEqual(current['interview_at'],confirmed['interview_at'])
                     self.assertEqual(current['date_precision']['interview_at'],'exact')
 
+    def test_interview_inline_reply_timezone_cannot_shift_calendar_slot(self):
+        identity = dict(company='Fictional Inline RSVP', title='Analyst Intern', requisition='INLINE-RSVP-1')
+        app = self.post('/api/application', dict(identity, status='submitted',
+                        submitted_at='2026-11-20T10:00+08:00'))['application']
+        preview = self.post('/api/notice/preview', dict(identity, received_at='2026-11-29T10:00+08:00',
+            text='Interview invitation. Date/Time: 2026-12-03 09:00, RSVP by 2026-12-02 10:00 UTC.'))
+        self.assertEqual(preview['match']['match_id'], app['id'])
+        expected = {'interview_at': '2026-12-03T09:00+08:00',
+                    'interview_reply_by': '2026-12-02T18:00+08:00'}
+        for field, value in expected.items():
+            self.assertEqual(preview['notice'][field], value)
+        before = next(a for a in self.get('/api/state')['applications'] if a['id'] == app['id'])
+        self.assertFalse(before['interview_at'])
+        confirmed = self.post('/api/notice/apply', dict(token=preview['token'], application_id=app['id']))
+        for field, value in expected.items():
+            self.assertEqual(confirmed['application'][field], value)
+        current = next(a for a in self.get('/api/state')['applications'] if a['id'] == app['id'])
+        self.assertEqual(current['date_precision']['interview_at'], 'estimated')
+        self.assertEqual(current['date_precision']['interview_reply_by'], 'exact')
+        with urlopen(self.url+f'/api/calendar?id={app["id"]}', timeout=4) as response:
+            calendar = response.read().decode('utf-8')
+        self.assertIn('DTSTART:20261203T010000Z', calendar)
+        self.assertIn('DTSTART:20261202T100000Z', calendar)
+
     def test_eml_preview_preserves_estimate(self):
         prior=self.post('/api/application',dict(company='Example Hire',title='Analyst Intern',submitted_at='2026-11-01T10:00+08:00'))['application']
         msg=EmailMessage()
