@@ -10,7 +10,7 @@ import shutil
 import tempfile
 import sys
 import time
-from contextlib import closing
+from contextlib import closing, contextmanager
 
 
 def readonly(path):
@@ -75,7 +75,8 @@ def file_digest(path):
     return digest.hexdigest()
 
 
-def verify_backup(source, expected_sha256=None):
+@contextmanager
+def checked_backup_copy(source, expected_sha256=None):
     if expected_sha256 is not None:
         expected_sha256=expected_sha256.strip().lower()
         if not re.fullmatch(r'[0-9a-f]{64}',expected_sha256):
@@ -100,9 +101,21 @@ def verify_backup(source, expected_sha256=None):
         require_standalone()
         if file_digest(source)!=digest:
             raise ValueError('Backup changed during verification; retry with a closed copy')
-    if expected_sha256 is not None and digest!=expected_sha256:
-        raise ValueError('SHA256 does not match the original backup report; actual SHA256: '+digest)
-    return {'path':str(source),'sha256':digest,'counts':counts}
+        if expected_sha256 is not None and digest!=expected_sha256:
+            raise ValueError('SHA256 does not match the original backup report; actual SHA256: '+digest)
+        yield copy, {'path':str(source),'sha256':digest,'counts':counts}
+
+
+def verify_backup(source, expected_sha256=None):
+    with checked_backup_copy(source, expected_sha256) as (_, report):
+        return report
+
+
+def restore_verified(source, destination, expected_sha256):
+    # Restore from exactly the checked bytes, not a second open of the
+    # original path, which could now point to a different backup.
+    with checked_backup_copy(source, expected_sha256) as (copy, _):
+        return snapshot(copy, destination)
 
 
 def snapshot(source, destination):
@@ -144,22 +157,22 @@ def main(argv=None):
     parser.add_argument('action', nargs='?', choices=('backup', 'restore', 'verify'))
     parser.add_argument('source', nargs='?')
     parser.add_argument('destination', nargs='?')
-    parser.add_argument('--expected-sha256', help='With verify only: compare against the SHA256 from the original backup report.')
+    parser.add_argument('--expected-sha256', help='With verify or restore: compare against the SHA256 from the original backup report.')
     args = parser.parse_args(argv)
     expected_sha256=args.expected_sha256
-    if expected_sha256 is not None and args.action!='verify':
-        parser.error('--expected-sha256 requires the verify action')
+    if expected_sha256 is not None and args.action not in ('verify','restore'):
+        parser.error('--expected-sha256 requires the verify or restore action')
     try:
         if args.action is None:
             print('Database backup / restore (NOT program ZIP/TXT recovery).')
-            print('1 = backup; 2 = restore to NEW database; 3 = verify a closed backup; 4 = verify and compare SHA256. Existing files are never replaced.')
-            action = input('Choice [1/2/3/4]: ').strip()
-            if action not in ('1','2','3','4'):
-                raise ValueError('Choose 1, 2, 3 or 4')
+            print('1 = backup; 2 = restore to NEW database; 3 = verify a closed backup; 4 = verify and compare SHA256; 5 = compare SHA256 and restore to NEW database. Existing files are never replaced.')
+            action = input('Choice [1/2/3/4/5]: ').strip()
+            if action not in ('1','2','3','4','5'):
+                raise ValueError('Choose 1, 2, 3, 4 or 5')
             source = input('Existing source database full path: ').strip().strip('"')
             verifying = action in ('3','4')
             destination = None if verifying else input('NEW destination database full path (parent folder must exist): ').strip().strip('"')
-            if action=='4':
+            if action in ('4','5'):
                 expected_sha256=input('Expected SHA256 from the original backup report: ').strip()
         else:
             source, destination = args.source, args.destination
@@ -177,7 +190,11 @@ def main(argv=None):
         else:
             if not source or not destination:
                 raise ValueError('Both source and destination paths are required')
-            result = snapshot(source, destination)
+            if expected_sha256 is not None:
+                result = restore_verified(source, destination, expected_sha256)
+                print('Source backup SHA256 matches the original backup report.')
+            else:
+                result = snapshot(source, destination)
             print('SUCCESS: independent snapshot reopened; integrity_check=ok; foreign_key_check=ok; workbench_schema=ok')
         print('File:', result['path'])
         print('Applications:', result['counts']['applications'], '; Jobs:', result['counts']['jobs'], '; History:', result['counts']['history'])
