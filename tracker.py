@@ -3,6 +3,7 @@
 This is a conservative preview parser, not a source of confirmed hiring decisions.
 All writes and history are the caller's responsibility.
 """
+from bisect import bisect_left
 from datetime import date, datetime, time, timedelta, timezone
 from email import policy
 from email.parser import BytesParser
@@ -189,8 +190,10 @@ def _timezone_continues(suffix):
 
 def _date_hits(line, received):
     hits = []
-    for exp in _DATES:
-        for m in exp.finditer(line):
+    date_matches = [list(exp.finditer(line)) for exp in _DATES]
+    date_starts = sorted({m.start() for matches in date_matches for m in matches})
+    for matches in date_matches:
+        for m in matches:
             if any(start <= m.start() < end or start < m.end() <= end for start, end, *_ in hits):
                 continue
             parts = m.groupdict()
@@ -207,7 +210,11 @@ def _date_hits(line, received):
                     day = day.replace(year=y + 1)
             except ValueError:
                 continue
-            after = line[m.end():]
+            # A later deadline or event on this line owns its own clock and
+            # timezone. Keep a time range without a second date intact.
+            next_date = bisect_left(date_starts, m.end())
+            stop = date_starts[next_date] if next_date < len(date_starts) else len(line)
+            after = line[m.end():stop]
             clock = _CLOCK.search(after)
             note = '' if explicit else '年份根据收件日期推算，请核对。'
             if not clock:
