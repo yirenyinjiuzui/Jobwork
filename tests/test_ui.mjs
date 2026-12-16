@@ -1379,6 +1379,18 @@ async function main(){
   const associated=afterReplacement.jobs.filter(j=>j.board_id===replacement.id);
   assert.equal(associated.length,2);
   assert(associated.every(j=>j.company==='Confirmed replacement label'));
+  await sourceButton('Confirmed replacement label','暂停检查');
+  const pausedSource=byid('source-results');
+  assert(pausedSource.textContent.includes('已暂停'));
+  const pausedRow=nodes(pausedSource).find(n=>n.tagName==='li'&&n.textContent.includes('Confirmed replacement label'));
+  assert(!nodes(pausedRow).some(n=>n.tagName==='button'&&n.textContent==='检查'));
+  assert.equal((await run("request('/api/state')")).sources.find(s=>s.id===replacement.id).enabled,0);
+  assert.equal(run(`state.jobs.filter(j=>j.board_id===${replacement.id}).length`),2);
+  await run('refresh()');
+  await sourceButton('Confirmed replacement label','恢复检查');
+  assert.equal((await run("request('/api/state')")).sources.find(s=>s.id===replacement.id).enabled,1);
+  await sourceButton('Confirmed replacement label','检查');
+  assert.equal((await run("request('/api/state')")).jobs.filter(j=>j.board_id===replacement.id).length,3);
   await sourceButton('Synthetic other source','编辑');
   assert.equal(byid('source-company').value,'Other source draft remains');
   await click('取消编辑');

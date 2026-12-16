@@ -14,6 +14,50 @@ class VerificationTests(unittest.TestCase):
  def check(self,rows):
   with patch('discovery.fetch_jobs',return_value=rows):return self.s.check_sources(self.src['id'])[0]
  def jobs(self):return self.s.state()['jobs']
+ def test_pause_persists_without_losing_baseline_or_creating_reminders(self):
+  self.check([self.a])
+  original=self.jobs()[0]; app=self.s.save_job_as_application(original['id'])
+  src=self.s.state()['sources'][0]; token=src['source_instance']
+  self.s.set_source_enabled(src['id'],False,token)
+  self.s=Store(self.s.file)
+  self.assertEqual(self.s.state()['sources'][0]['enabled'],0)
+  self.assertTrue(self.s.state()['sources'][0]['initialized'])
+  with patch('discovery.fetch_jobs') as fetch:
+   self.assertEqual(self.s.check_sources(include_demo=False),[])
+   self.assertTrue(self.s.check_sources(src['id'])[0]['paused'])
+   fetch.assert_not_called()
+  self.assertEqual(self.jobs()[0]['id'],original['id'])
+  self.assertTrue(self.jobs()[0]['active'])
+  self.assertEqual(self.s.applications(),[app])
+  self.s.set_source_enabled(src['id'],True,token)
+  result=self.check([self.a,self.b])
+  self.assertEqual((result['baseline'],result['new']),(False,1))
+  self.assertEqual(self.check([self.a,self.b])['new'],0)
+  self.assertEqual(len(self.s.state()['notifications']),1)
+
+ def test_pause_discards_inflight_result_even_after_resume(self):
+  self.check([self.a])
+  src=self.s.state()['sources'][0]; token=src['source_instance']
+  entered=threading.Event(); release=threading.Event(); results=[]
+  def fetch(_):
+   entered.set()
+   if not release.wait(4): raise TimeoutError('Fictional test release timed out')
+   return [self.a,self.b]
+  with patch('discovery.fetch_jobs',side_effect=fetch):
+   worker=threading.Thread(target=lambda:results.extend(self.s.check_sources(src['id'])))
+   worker.start()
+   try:
+    self.assertTrue(entered.wait(3))
+    self.s.set_source_enabled(src['id'],False,token)
+    self.s.set_source_enabled(src['id'],True,token)
+   finally:
+    release.set(); worker.join(4)
+  self.assertFalse(worker.is_alive())
+  self.assertTrue(results[0]['skipped'])
+  self.assertEqual(len(self.jobs()),1)
+  self.assertEqual(self.s.state()['notifications'],[])
+  self.assertEqual(self.check([self.a,self.b])['new'],1)
+
  def test_empty_anomaly_keeps_last_state_and_application(self):
   self.check([self.a]);job=self.jobs()[0];app=self.s.save_job_as_application(job['id']);r=self.check([])
   self.assertEqual(r['closed'],0);self.assertEqual(r['unverified'],1);self.assertTrue(self.jobs()[0]['active']);self.assertTrue(self.jobs()[0]['source_verification']['uncertain'])

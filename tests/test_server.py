@@ -531,6 +531,22 @@ class API(unittest.TestCase):
         self.post('/api/source/delete',{'id':id})
         self.assertIn(applied['id'],[x['id'] for x in self.get('/api/state')['applications']])
 
+    def test_source_pause_endpoint_skips_checks_and_preserves_existing_jobs(self):
+        created=self.post('/api/source',dict(company='Fictional Pause API',provider='demo',board='pause-api'))['source']
+        source=next(s for s in self.get('/api/state')['sources'] if s['id']==created['id'])
+        ref=dict(id=source['id'],expected_instance=source['source_instance'])
+        self.assertTrue(self.post('/api/source/check',ref)['results'][0]['baseline'])
+        self.post('/api/source/enabled',dict(ref,enabled='false'),expect=400)
+        self.post('/api/source/enabled',dict(ref,enabled=False,expected_instance='old'),expect=400)
+        self.post('/api/source/enabled',dict(ref,enabled=False))
+        paused=self.get('/api/state')
+        self.assertTrue(self.post('/api/source/check',ref)['results'][0]['paused'])
+        unchanged=self.get('/api/state')
+        self.assertEqual([j for j in unchanged['jobs'] if j['board_id']==source['id']],
+                         [j for j in paused['jobs'] if j['board_id']==source['id']])
+        self.post('/api/source/enabled',dict(ref,enabled=True))
+        self.assertEqual(self.post('/api/source/check',ref)['results'][0]['new'],1)
+
     def test_profile_and_manual_job(self):
         self.post('/api/company',{'name':'Campus Example','career_url':'https://example.com/jobs'})
         job=self.post('/api/job',dict(company='Campus Example',title='Graduate Engineer',location='深圳',

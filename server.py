@@ -312,6 +312,8 @@ class Handler(BaseHTTPRequestHandler):
             return {'results':self.server.check(d.get('id'),expected_instance=d.get('expected_instance'))}
         if path=='/api/job/confirm-closed':
             return store.confirm_job_closed(d)
+        if path=='/api/source/enabled':
+            return {'source':store.set_source_enabled(d['id'],d.get('enabled'),d.get('expected_instance'))}
         if path=='/api/source/delete':
             store.delete_source(d['id'],d.get('expected_instance'))
             return {}
