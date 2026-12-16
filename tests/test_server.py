@@ -484,6 +484,35 @@ class API(unittest.TestCase):
                     self.assertEqual(current['interview_at'],confirmed['interview_at'])
                     self.assertEqual(current['date_precision']['interview_at'],'exact')
 
+    def test_interview_alternative_with_an_inferred_zone_preserves_saved_slot(self):
+        for mode in ('paste', 'eml'):
+            with self.subTest(mode=mode):
+                identity = dict(company='Fictional Inlet', title='Analyst Intern', requisition='ALT-'+mode)
+                existing = self.post('/api/application', dict(**identity, status='interview',
+                    submitted_at='2026-12-01 09:00', interview_at='2026-12-18 15:00', interview_reply_by='2026-12-17'))['application']
+                text = ('Interview rescheduled.\nDate/Time: 2026-12-19 15:00 HKT or 2026-12-20 14:00.\n'
+                        'Please reply by 2026-12-16 22:00 HKT.')
+                if mode == 'eml':
+                    msg = EmailMessage()
+                    msg['Subject'] = 'Interview rescheduled'
+                    msg['Date'] = 'Wed, 16 Dec 2026 18:00:00 +0800'
+                    msg.set_content(f"Company: {identity['company']}\nRole: {identity['title']}\n"
+                                    f"Job ID: {identity['requisition']}\n" + text)
+                    data = dict(eml_base64=b64encode(msg.as_bytes()).decode())
+                else:
+                    data = dict(**identity, text=text, received_at='2026-12-16T18:00+08:00')
+                preview = self.post('/api/notice/preview', data)
+                self.assertEqual(preview['notice']['interview_at'], '')
+                self.assertIn('多个可能的面试时间', preview['notice']['notes'])
+                self.assertEqual(preview['notice']['interview_reply_by'], '2026-12-16T22:00+08:00')
+                applied = self.post('/api/notice/apply', dict(token=preview['token'], application_id=existing['id']))
+                self.assertEqual(applied['application']['interview_at'], existing['interview_at'])
+                self.assertEqual(applied['application']['interview_reply_by'], '2026-12-16T22:00+08:00')
+                with urlopen(self.url+f"/api/calendar?id={existing['id']}", timeout=4) as response:
+                    calendar = response.read().decode()
+                self.assertIn('DTSTART:20261218T070000Z', calendar)
+                self.assertNotIn('DTSTART:20261219T070000Z', calendar)
+
     def test_interview_inline_reply_timezone_cannot_shift_calendar_slot(self):
         identity = dict(company='Fictional Inline RSVP', title='Analyst Intern', requisition='INLINE-RSVP-1')
         app = self.post('/api/application', dict(identity, status='submitted',

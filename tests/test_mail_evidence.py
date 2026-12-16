@@ -176,6 +176,15 @@ class MailEvidenceTests(unittest.TestCase):
         self.assertFalse(n['interview_at'])
         self.assertFalse(n['has_explicit_status'])
 
+    def test_conflicting_mime_views_cannot_pick_one_offered_interview_slot(self):
+        offered = 'Interview rescheduled.\nDate/Time: 2026-12-19 15:00 HKT or 2026-12-20 14:00.'
+        single = 'Interview rescheduled.\nDate/Time: 2026-12-19 15:00 HKT.'
+        for plain, rich in ((offered, single), (single, offered)):
+            with self.subTest(plain=plain):
+                notice = parse(plain, html(rich), subject='Interview rescheduled')
+                self.assertEqual(notice['interview_at'], '')
+                self.assertIn('检测到多个可能的面试时间，请手动确认。', notice['warnings'])
+
     def test_repeated_consistent_alternatives_do_not_require_review(self):
         n=parse(CLOSED,html(CLOSED))
         self.assertFalse(n['requires_review'],n['warnings'])
