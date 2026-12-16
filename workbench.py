@@ -351,6 +351,19 @@ class Store:
                 (int(id),expected)).fetchone():
             raise ValueError('招聘来源已删除或重建，未写入。请刷新后编辑当前来源。')
 
+    def set_source_enabled(self,id,enabled,expected_instance):
+        if type(enabled) is not bool or not isinstance(expected_instance,str) or not expected_instance:
+            raise ValueError('请刷新后选择暂停或恢复当前来源')
+        with self.connect(True) as db:
+            self._require_source_instance(db,id,expected_instance)
+            src=self.record(db,'sources',id)
+            if bool(src['enabled'])!=enabled:
+                db.execute('UPDATE sources SET enabled=? WHERE id=?',(int(enabled),src['id']))
+                # A response started before pausing must not commit after a resume.
+                if not enabled:
+                    db.execute('DELETE FROM settings WHERE key=?',(f"source_check:{src['id']}",))
+            return self.record(db,'sources',id)
+
     def delete_source(self,id,expected_instance=None):
         with self.connect(True) as db:
             self._require_source_instance(db,id,expected_instance)
@@ -467,6 +480,9 @@ class Store:
                 current=self._current_source_instance(db,src)
                 if not current:
                     results.append({'id':src['id'],'skipped':True,'reason':replaced})
+                    continue
+                if not current['enabled']:
+                    results.append({'id':src['id'],'skipped':True,'paused':True,'reason':'来源已暂停，未检查'})
                     continue
                 # A rename does not change the source lifetime or its baseline.
                 src=dict(current)
