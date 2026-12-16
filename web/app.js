@@ -445,7 +445,24 @@ function discovery(){
       option.textContent=label+'（'+(option.value?counts.get(option.value)||0:candidates.length)+'）';
     }
     const matches=candidates.filter(s=>!sourceHealthFilter||healthOf(s)===sourceHealthFilter);
-    const sourceRows=matches.map(s=>row([node('strong','',s.company),' ',badge(providerLabels[s.provider]||s.provider),shortMeta(s.board,s.last_checked?'上次检查 '+niceDate(s.last_checked):'未检查'),s.last_error?paragraph(s.last_error,'meta'):null],btn('检查',()=>mutate('/api/source/check',{id:s.id,expected_instance:s.source_instance},r=>checkMessage(r)),'small'),btn('编辑',()=>{sourceEdit=sourceDraftKey(s);render();qs('#source-company')?.focus();},'small'),btn('移除',()=>{if(window.confirm('移除该招聘来源？'))return mutate('/api/source/delete',{id:s.id,expected_instance:s.source_instance},'已移除来源。',()=>{const key=sourceDraftKey(s);sourceDrafts.delete(key);if(sourceEdit===key)sourceEdit=null;});},'small')));
+    const sourceRows=matches.map(s=>{
+      const paused=s.enabled===0;
+      const reference={id:s.id,expected_instance:s.source_instance};
+      const toggle=btn(paused?'恢复检查':'暂停检查',async()=>{
+        await mutate('/api/source/enabled',{...reference,enabled:paused},
+          paused?'已恢复，可立即检查该来源。':'已暂停该来源，已有岗位和投递仍保留。');
+        qs('#source-toggle-'+s.id)?.focus();
+      },'small');
+      toggle.id='source-toggle-'+s.id;
+      return row([node('strong','',s.company),' ',badge(providerLabels[s.provider]||s.provider),
+        paused?badge('已暂停'):null,shortMeta(s.board,s.last_checked?'上次检查 '+niceDate(s.last_checked):'未检查'),
+        paused?paragraph('暂停期间不会检查或发新提醒；保留已有岗位和投递。','meta'):null,
+        s.last_error?paragraph(s.last_error,'meta'):null],
+        paused?null:btn('检查',()=>mutate('/api/source/check',reference,r=>checkMessage(r)),'small'),
+        toggle,
+        btn('编辑',()=>{sourceEdit=sourceDraftKey(s);render();qs('#source-company')?.focus();},'small'),
+        btn('移除',()=>{if(window.confirm('移除该招聘来源？'))return mutate('/api/source/delete',reference,'已移除来源。',()=>{const key=sourceDraftKey(s);sourceDrafts.delete(key);if(sourceEdit===key)sourceEdit=null;});},'small'));
+    });
     sourceHolder.replaceChildren(shortMeta('匹配 '+matches.length+' / '+state.sources.length+' 个来源'),sourceRows.length?list(sourceRows):empty(state.sources.length?'没有匹配的招聘来源。':'添加来源后再点「检查」。'));
   };
   qs('input',companyFilter).addEventListener('input',e=>{companySearch=e.target.value;renderCompanies();});
@@ -521,8 +538,9 @@ function discovery(){
 }
 function checkMessage(r){
   const results=r?.results||[];
-  if(!results.length)return '还没有可检查的招聘来源。请先添加一个。';
-  const skipped=results.filter(x=>x.skipped);
+  if(!results.length)return state.sources.length&&state.sources.every(s=>s.enabled===0)?'所有招聘来源均已暂停。恢复其中一个后再检查。':'还没有可检查的招聘来源。请先添加一个。';
+  const paused=results.filter(x=>x.paused);
+  const skipped=results.filter(x=>x.skipped&&!x.paused);
   const errors=results.filter(x=>!x.skipped&&x.error);
   const completed=results.filter(x=>!x.skipped&&!x.error);
   const openings=completed.reduce((sum,x)=>sum+Number(x.new||0)+Number(x.reopened||0),0);
@@ -533,6 +551,7 @@ function checkMessage(r){
   else statements.push('本次未完成任何来源检查');
   if(baseline)statements.push(baseline+' 个来源已建立基线');
   if(uncertain)statements.push('有 '+uncertain+' 项暂不可核实，保留最后状态');
+  if(paused.length)statements.push(paused.length+' 个来源已暂停，未检查');
   if(skipped.length)statements.push(skipped.length+' 个来源已跳过（来源已删除、重建或请求已过期；旧结果未写入）');
   if(errors.length)statements.push(errors.length+' 个来源失败，具体原因见来源列表');
   if(completed.length)statements.push('可在总览查看提醒');
