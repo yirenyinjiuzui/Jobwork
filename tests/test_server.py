@@ -318,19 +318,29 @@ class API(unittest.TestCase):
         app=self.post('/api/application',dict(**identity,status='interview',
             submitted_at='2026-12-01 09:00',interview_at='2026-12-17 15:00',interview_reply_by='2026-12-16'))['application']
         id=app['id']
+        other=self.post('/api/application',dict(**{**identity,'requisition':'CANCEL-15'},status='interview',
+            submitted_at='2026-12-01 09:00',interview_at='2026-12-19 10:00',interview_reply_by='2026-12-18'))['application']
         cases=[]
         for date_text in ('2026-12-18 14:00 HKT', '2026-12-18 14:00 CST',
                           '2026-12-18 14:00 GMT+29:00', '2026-02-30 14:00 HKT',
-                          '2026-12-18 29:00 HKT'):
+                          '2026-12-18 29:00 HKT', '03/04/2027 14:00 HKT',
+                          '16/12/2026 15:00 HKT', '12/16/2026 15:00 HKT'):
             body='Your interview has been cancelled.\nDate/Time: '+date_text+'.'
+            cases.append((date_text, body))
+        cases.extend([
+            ('03/04/2027', '原定03/04/2027的面试已取消。'),
+            ('03/04/2027', '面试已取消。\n面试时间：03/04/2027下午2点。'),
+        ])
+        inputs=[]
+        for date_text, body in cases:
             eml=EmailMessage()
             eml['Subject']='Interview cancelled'
             eml['Date']='Tue, 15 Dec 2026 09:30:00 +0800'
             eml.set_content('Company: '+identity['company']+'\nRole: '+identity['title']+
                 '\nJob ID: '+identity['requisition']+'\n'+body)
-            cases.extend([(date_text,dict(text=body,received_at='2026-12-15 09:00')),
+            inputs.extend([(date_text,dict(text=body,received_at='2026-12-15 09:00')),
                           (date_text,dict(eml_base64=b64encode(eml.as_bytes()).decode()))])
-        for i,(date_text,data) in enumerate(cases,1):
+        for i,(date_text,data) in enumerate(inputs,1):
             with self.subTest(i=i):
                 preview=self.post('/api/notice/preview',dict(**identity,**data))
                 notice=preview['notice']
@@ -353,9 +363,11 @@ class API(unittest.TestCase):
                     exported=stream.read().decode()
                 self.assertIn('DTSTART:20261217T070000Z',exported)
                 self.assertNotIn('DTSTART:20261218T060000Z',exported)
+                self.assertEqual(next(a for a in self.get('/api/state')['applications'] if a['id']==other['id']),other)
+                self.assertEqual(self.get(f"/api/history?id={other['id']}"),[])
 
-        plain=self.post('/api/notice/preview',dict(**identity,text='Your interview has been cancelled.',
-            received_at='2026-12-16 12:00'))
+        plain=self.post('/api/notice/preview',dict(**identity,text='Your interview has been cancelled.\n'
+            'Date/Time: see https://example.invalid/archive/03/04/2027.', received_at='2026-12-16 12:00'))
         self.assertTrue(plain['notice']['interview_cancelled'])
         applied=self.post('/api/notice/apply',dict(token=plain['token'],application_id=id))
         self.assertEqual(applied['application']['status'],'interview')
