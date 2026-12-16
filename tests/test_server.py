@@ -321,7 +321,8 @@ class API(unittest.TestCase):
         cases=[]
         for date_text in ('2026-12-18 14:00 HKT', '2026-12-18 14:00 CST',
                           '2026-12-18 14:00 GMT+29:00', '2026-02-30 14:00 HKT',
-                          '2026-12-18 29:00 HKT'):
+                          '2026-12-18 29:00 HKT', '03/04/2027 14:00 HKT',
+                          '16/12/2026 15:00 HKT', '12/16/2026 15:00 HKT'):
             body='Your interview has been cancelled.\nDate/Time: '+date_text+'.'
             eml=EmailMessage()
             eml['Subject']='Interview cancelled'
@@ -354,8 +355,8 @@ class API(unittest.TestCase):
                 self.assertIn('DTSTART:20261217T070000Z',exported)
                 self.assertNotIn('DTSTART:20261218T060000Z',exported)
 
-        plain=self.post('/api/notice/preview',dict(**identity,text='Your interview has been cancelled.',
-            received_at='2026-12-16 12:00'))
+        plain=self.post('/api/notice/preview',dict(**identity,text='Your interview has been cancelled.\n'
+            'Date/Time: see https://example.invalid/archive/03/04/2027.', received_at='2026-12-16 12:00'))
         self.assertTrue(plain['notice']['interview_cancelled'])
         applied=self.post('/api/notice/apply',dict(token=plain['token'],application_id=id))
         self.assertEqual(applied['application']['status'],'interview')

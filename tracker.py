@@ -50,6 +50,7 @@ _EVENT = re.compile(r'interview|面[试試]|date\s*/\s*time|面談|面谈', re.I
 _APPLICATION_LIMIT = re.compile(r'\bapplications?\s+(?:deadline|clos(?:e[sd]?|ing date))|(?:申请|申請|投递|投遞|报名|報名)(?:的)?截止', re.I)
 _REPLY_LIMIT = re.compile(r'\b(?:reply|respond|response|rsvp|confirm(?:ation)?)\b.{0,55}?\b(?:by|before|within|deadline|due|no later than)\b|\brsvp\s*[:：]|(?:回复|答复|回覆|答覆|确认|確認).{0,12}?(?:截止|期限|限期|最晚|最迟|最遲)', re.I)
 _CANCELLED = re.compile(r'interview\s+(?:(?:has been|was|is)\s+)?cancel(?:led|ed)|已取消.{0,15}面[试試]|面[试試].{0,15}已取消', re.I)
+_NON_YEAR_FIRST_SLASH_DATE = re.compile(r'(?<![\w/])(?:0?[1-9]|[12]\d|3[01])/(?:0?[1-9]|[12]\d|3[01])/20\d{2}(?![\w/])')
 _CANCELLATION_DATE_REVIEW = '通知同时提到面试取消和日期，无法确定是原场次还是新安排；请核对后手动确认，不会自动更改台账。'
 _NOT_OLD = re.compile(r'previous(?:ly)?|original(?:ly)?|formerly|old (?:time|date)|原定|原时间|原時間|旧时|舊時', re.I)
 _NEW = re.compile(r'rescheduled\s*(?:to|for)|new\s+(?:time|date|deadline)|updated\s+(?:time|date|deadline)|extended\s+to|改[为為到至]|新(?:时间|時間|日期|截止)|延期至|延長至|延长至|调整[至到为]|調整[至到為]', re.I)
@@ -421,6 +422,13 @@ def _interview_date_mentions(text):
             hit = next((m for exp in _DATES if (m := exp.search(line))), None)
             if hit:
                 yield line[max(0, hit.start()-30):hit.end()+65]
+            else:
+                # Date order varies by sender. Treat this as cancellation
+                # evidence only; never parse it as a replacement time.
+                visible = _mail_scope(line)
+                hit = _NON_YEAR_FIRST_SLASH_DATE.search(visible)
+                if hit:
+                    yield visible[max(0, hit.start()-30):hit.end()+65]
         previous = line.strip()
 
 
