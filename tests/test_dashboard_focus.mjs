@@ -1,0 +1,163 @@
+// Lightweight JavaScript UI + real Python HTTP integration test; no browser dependency.
+import assert from 'node:assert/strict';
+import * as fs from 'node:fs';
+import vm from 'node:vm';
+import {spawn} from 'node:child_process';
+import {once} from 'node:events';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {fileURLToPath} from 'node:url';
+
+const project = fileURLToPath(new URL('../', import.meta.url));
+const temp = fs.mkdtempSync(join(tmpdir(), 'job-workbench-ui-'));
+const python = process.env.PYTHON || (process.platform === 'win32' ? 'python' : 'python3');
+const server = spawn(python, ['-u', 'server.py', '--data', join(temp, 'test.sqlite3'),
+  '--port', '0', '--interval', '0', '--no-browser'], {cwd:project, stdio:['ignore','pipe','pipe']});
+let stderr = '';
+server.stderr.on('data', chunk => stderr += chunk.toString());
+const exited = once(server, 'exit').catch(() => []);
+const rectangles=new Map(), scrolls=[];
+class Element {
+  constructor(tag){this.tagName=tag;this.children=[];this.handlers={};this.attrs={};this.dataset={};this.classList={toggle:()=>{}};this.nodeType=1;this.disabled=false;this.value='';this.files=[];}
+  append(...children){this.children.push(...children);}
+  replaceChildren(...items){if(this===contentNode&&document.activeElement&&nodes(this).includes(document.activeElement))document.activeElement=document.body;this.children=items;}
+  set textContent(v){this.children=[{nodeType:3,textContent:String(v)}];}
+  get textContent(){return this.children.map(c=>c.textContent??'').join('');}
+  setAttribute(k,v){this.attrs[k]=v;}
+  removeAttribute(k){delete this.attrs[k];}
+  addEventListener(k,f){this.handlers[k]=f;}
+  focus(){document.activeElement=this;}
+  contains(other){return nodes(this).includes(other);}
+  reportValidity(){return true;}
+  click(){}
+  remove(){}
+  scrollIntoView(options){scrolls.push({target:this,options});}
+  scrollTo({top}){this.scrollTop=Math.max(0,top);}
+  getBoundingClientRect(){return rectangles.get(this.id)??{top:20,bottom:50};}
+  get elements(){return Object.fromEntries(nodes(this).filter(c=>c.name).map(c=>[c.name,c]));}
+  querySelector(s){return nodes(this).find(x=>matches(x,s));}
+  querySelectorAll(s){return nodes(this).filter(el=>s.split(',').some(selector=>
+    selector.endsWith('[name]') ? el.tagName===selector.slice(0,-6)&&el.name : matches(el,selector)));}
+}
+function nodes(e){return [e,...(e.children??[]).flatMap(nodes)];}
+function matches(x,s){if(s.startsWith('#'))return x.id===s.slice(1);if(s==='[type=submit]')return x.type==='submit';if(s==='[data-tab]')return !!x.dataset?.tab;return x.tagName===s;}
+let host;
+const downloads=[];
+class BrowserURL extends URL{
+  static createObjectURL(file){downloads.push(file);return 'blob:fixture-profile';}
+  static revokeObjectURL(){}
+}
+const root=new Element('body'), nav=['dashboard','discovery','tracking','profile'].map(id=>{const x=new Element('button');x.dataset.tab=id;return x;});
+root.append(...nav);
+for(const id of ['content','main','errors','status','clock']){const el=new Element('div');el.id=id;root.append(el);}
+const contentNode=root.querySelector('#content');
+const document={documentElement:{clientHeight:850},createElement:tag=>new Element(tag),createTextNode:s=>({nodeType:3,textContent:String(s)}),querySelector:s=>root.querySelector(s),querySelectorAll:s=>nodes(root).filter(x=>matches(x,s)),body:root,hidden:false};
+function makeTabStorage(){
+  const values=new Map();
+  return {getItem:key=>values.get(key)??null,setItem:(key,value)=>values.set(key,String(value)),removeItem:key=>values.delete(key)};
+}
+const tabStorage=makeTabStorage();
+function init({hash='',storage=tabStorage}={}){
+const location={origin:host,hash};
+const window={sessionStorage:storage,handlers:{},history:{state:null,replaceState(s,t,hash){this.state=s;location.hash=hash;}},
+  addEventListener(event,fn){this.handlers[event]=fn;},scrollTo(){},confirm(){return true;}};
+const context={document,location,window, URL:BrowserURL,URLSearchParams,Blob,Date,Intl,FileReader:class{readAsDataURL(file){this.result='data:message/rfc822;base64,'+Buffer.from(file.content).toString('base64');this.onload();}},fetch:(p,i)=>fetch(host+p,i),setInterval(){},setTimeout,queueMicrotask,FormData:class{constructor(f){return Object.entries(f.elements).filter(([,e])=>e.type!=='file').map(([k,e])=>[k,e.value]);}}};
+vm.createContext(context);
+vm.runInContext(fs.readFileSync(join(project,'web','app.js'),'utf8'),context);
+return expr=>vm.runInContext(expr,context);
+}
+let run;
+const byid=id=>{const e=document.querySelector('#'+id);assert(e,'field '+id);return e;};
+try {
+  host=await new Promise((resolve,reject)=>{
+    let output='';
+    const timer=setTimeout(()=>reject(new Error('Local test server startup timed out: '+stderr)),10000);
+    server.stdout.on('data',chunk=>{
+      output+=chunk.toString();
+      const m=output.match(/http:\/\/127\.0\.0\.1:\d+/);
+      if(m){clearTimeout(timer);resolve(m[0]);}
+    });
+    server.once('error',e=>{clearTimeout(timer);reject(e);});
+    server.once('exit',status=>{clearTimeout(timer);reject(new Error('Local test server stopped ('+status+'): '+stderr));});
+  });
+  run=init();
+
+  await run('refresh()');
+  const request=(path,data)=>run(`request('${path}',${JSON.stringify(data)})`);
+  const company='Fictional Overflow Lab', title='Intern';
+  const basics={company,title,submitted_at:'2026-12-01 09:00'};
+  for(let i=1;i<=8;i++) await request('/api/application',{...basics,requisition:'VISIBLE-'+i,status:'assessment',deadline:'2099-01-01 08:00'});
+  const extra=(await request('/api/application',{...basics,requisition:'OVERFLOW-1',status:'submitted'})).application;
+  const preview=(task,text,sent)=>request('/api/notice/preview',{company,title,requisition:extra.requisition,received_at:sent,
+    text:'Company: '+company+'\nRole: '+title+'\nJob ID: '+extra.requisition+'\nAssessment ID: '+task+'\n'+text});
+  const apply=(p,overrides={})=>request('/api/notice/apply',{token:p.token,application_id:extra.id,overrides});
+  for(const [id,date] of [['EXTRA-A','2099-01-02 10:00 HKT'],['EXTRA-B','2099-01-03']]){
+    const notice=await preview(id,'Online assessment. Deadline: '+date+'.','2026-12-04 12:00');
+    assert((await apply(notice)).applied);
+  }
+  await run('refresh()');
+  const overflow=()=>byid('dashboard-more-todos');
+  const details=()=>byid('dashboard-assessments-'+extra.id);
+  assert.equal(overflow().open,false);
+  assert.match(overflow().textContent,/其余 1 条待办/);
+  assert(nodes(overflow()).includes(details()));
+  overflow().open=true;
+  assert.match(details().textContent,/2 项已识别待完成测评/);
+  assert.match(details().textContent,/EXTRA-A：.*10:00/);
+  assert.match(details().textContent,/EXTRA-B：.*未注明时刻/);
+  function focusTarget(){return nodes(overflow()).find(n=>n.tagName==='button'&&n.textContent==='看记录');}
+  focusTarget().focus();
+  assert.equal(document.activeElement,focusTarget());
+  await request('/api/application',{id:extra.id,next_action:'Changed by another tab'});
+  await run('pollDashboard()');
+  assert.match(overflow().textContent,/Changed by another tab/);
+  assert.equal(overflow().open,true);
+  assert.equal(document.activeElement===focusTarget(),true,'keyboard focus must remain on the same application after poll');
+  assert.equal(scrolls.length,0,'updating a visible item must not scroll');
+  await document.activeElement.handlers.click();
+  assert.equal(byid('app-requisition').value,extra.requisition);
+  scrolls.length=0; // Opening the editor intentionally scrolls to it.
+  run("setTab('dashboard')");
+  const listId='dashboard-todo-open-';
+  const first=(await request('/api/state')).today[0];
+  const firstId=listId+first.id;
+  // First -> ninth starts with the overflow collapsed; the new button is below.
+  overflow().open=false;
+  byid(firstId).focus();
+  rectangles.set(firstId,{top:1311,bottom:1345});
+  await request('/api/application',{id:first.id,deadline:'2099-01-28 12:00'});
+  await run('pollDashboard()');
+  assert.equal(document.activeElement,byid(firstId));
+  assert(overflow().open&&nodes(overflow()).includes(byid(firstId)));
+  // Ninth -> first, now above the viewport.
+  rectangles.set(firstId,{top:-145,bottom:-111});
+  await request('/api/application',{id:first.id,deadline:'2099-01-01 08:00'});
+  await run('pollDashboard()');
+  assert.equal(document.activeElement,byid(firstId));
+  assert(!nodes(overflow()).includes(byid(firstId)));
+  // Ninth removed: fallback heading is also above the viewport.
+  overflow().open=true;
+  focusTarget().focus();
+  rectangles.set('dashboard-todo-heading',{top:-220,bottom:-190});
+  await request('/api/application',{id:extra.id,status:'closed'});
+  await run('pollDashboard()');
+  assert.equal(document.activeElement.id,'dashboard-todo-heading','if focused task disappears, focus remains in the queue');
+  // A visible button's box can still clip the 6px focus outline.
+  byid(firstId).focus();
+  rectangles.set(firstId,{top:2,bottom:40});
+  await request('/api/application',{id:first.id,next_action:'Another tab changed the next action'});
+  await run('pollDashboard()');
+  assert.equal(document.activeElement,byid(firstId));
+  nav[0].focus();
+  await request('/api/application',{id:extra.id,status:'assessment'});
+  await run('pollDashboard()');
+  assert.equal(document.activeElement,nav[0],'do not move focus from navigation');
+  assert.deepEqual(scrolls.map(({target,options})=>[target.id,options.block,options.inline]),
+    [[firstId,'nearest','nearest'],[firstId,'nearest','nearest'],['dashboard-todo-heading','nearest','nearest'],[firstId,'nearest','nearest']],
+    'scroll only the clipped targets and outline, preserving already visible and navigation focus');
+
+}finally{
+  server.kill();
+  await exited;
+  fs.rmSync(temp,{recursive:true,force:true});
+}
