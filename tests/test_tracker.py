@@ -164,6 +164,26 @@ class NoticeTests(unittest.TestCase):
         self.assertIn('相对期限需要已核实的通知时间', rm['notes'])
         self.assertFalse(self.parse('Online assessment due within 5 business days.')['deadline'])
 
+    def test_interview_options_do_not_prefer_the_only_explicit_timezone(self):
+        options = (
+            '2026-12-19 15:00 HKT or 2026-12-20 14:00',
+            '2026-12-20 14:00 or 2026-12-19 15:00 HKT',
+            '2026年12月19日15:00 香港时间 或 2026年12月20日14:00',
+        )
+        for option in options:
+            with self.subTest(option=option):
+                notice = self.parse(f'Interview rescheduled.\nDate/Time: {option}.\n'
+                                    'Please reply by 2026-12-16 22:00 HKT.')
+                self.assertEqual(notice['interview_at'], '')
+                self.assertEqual(notice['interview_reply_by'], '2026-12-16T22:00+08:00')
+                self.assertIn('检测到多个可能的面试时间，请手动确认。', notice['warnings'])
+
+    def test_interview_options_with_the_same_instant_are_not_ambiguous(self):
+        notice = self.parse('Interview rescheduled.\n'
+                            'Date/Time: 2026-12-19 07:00 UTC or 2026-12-19 15:00.')
+        self.assertEqual(notice['interview_at'], '2026-12-19T15:00+08:00')
+        self.assertNotIn('检测到多个可能的面试时间，请手动确认。', notice['warnings'])
+
     def test_ambiguous_dates_not_auto_selected(self):
         due = self.parse('Online assessment. Deadline: 2026-11-20 12:00 HKT or 2026-11-22 12:00 HKT.')
         self.assertFalse(due['deadline'])

@@ -484,6 +484,79 @@ class API(unittest.TestCase):
                     self.assertEqual(current['interview_at'],confirmed['interview_at'])
                     self.assertEqual(current['date_precision']['interview_at'],'exact')
 
+    def test_interview_alternative_with_an_inferred_zone_preserves_saved_slot(self):
+        for mode in ('paste', 'eml'):
+            with self.subTest(mode=mode):
+                identity = dict(company='Fictional Inlet', title='Analyst Intern', requisition='ALT-'+mode)
+                existing = self.post('/api/application', dict(**identity, status='interview',
+                    submitted_at='2026-12-01 09:00', interview_at='2026-12-18 15:00', interview_reply_by='2026-12-17'))['application']
+                text = ('Interview rescheduled.\nDate/Time: 2026-12-19 15:00 HKT or 2026-12-20 14:00.\n'
+                        'Please reply by 2026-12-16 22:00 HKT.')
+                if mode == 'eml':
+                    msg = EmailMessage()
+                    msg['Subject'] = 'Interview rescheduled'
+                    msg['Date'] = 'Wed, 16 Dec 2026 18:00:00 +0800'
+                    msg.set_content(f"Company: {identity['company']}\nRole: {identity['title']}\n"
+                                    f"Job ID: {identity['requisition']}\n" + text)
+                    data = dict(eml_base64=b64encode(msg.as_bytes()).decode())
+                else:
+                    data = dict(**identity, text=text, received_at='2026-12-16T18:00+08:00')
+                preview = self.post('/api/notice/preview', data)
+                self.assertEqual(preview['notice']['interview_at'], '')
+                self.assertIn('多个可能的面试时间', preview['notice']['notes'])
+                self.assertEqual(preview['notice']['interview_reply_by'], '2026-12-16T22:00+08:00')
+                applied = self.post('/api/notice/apply', dict(token=preview['token'], application_id=existing['id']))
+                self.assertEqual(applied['application']['interview_at'], existing['interview_at'])
+                self.assertEqual(applied['application']['interview_reply_by'], '2026-12-16T22:00+08:00')
+                with urlopen(self.url+f"/api/calendar?id={existing['id']}", timeout=4) as response:
+                    calendar = response.read().decode()
+                self.assertIn('DTSTART:20261218T070000Z', calendar)
+                self.assertNotIn('DTSTART:20261219T070000Z', calendar)
+
+    def test_local_interview_alternative_rework_preserves_calendar_and_reply_deadline(self):
+        cases = (
+            ('verb1', '面试时间：2026-12-19 15:00 HKT，或改为 2026-12-20 14:00 HKT，请二选一。', '', ('paste', 'eml')),
+            ('verb2', '面试改期，请选择 2026-12-19 15:00 HKT 或改到 2026-12-20 14:00。', '', ('paste',)),
+            ('adjacent', '面试时间：2026年12月19日15:00 香港时间 或 2026年12月19日16:00 香港时间。', '', ('paste', 'eml')),
+            ('mixed', '面试时间：2026-12-19 07:00 UTC或2026-12-19 07:00 HKT。', '', ('paste', 'eml')),
+            ('same', '面试时间：2026-12-19 07:00 UTC或2026-12-19 15:00 HKT。', '2026-12-19T15:00+08:00', ('paste', 'eml')),
+            ('single', '面试时间：2026年12月19日15:00 香港时间。', '2026-12-19T15:00+08:00', ('paste', 'eml')),
+            ('confirmed', '面试时间：原定2026年12月18日15:00 香港时间，现改为2026年12月19日15:00 香港时间。', '2026-12-19T15:00+08:00', ('paste', 'eml')),
+        )
+        shared = dict(company='Fictional Rework Lab', title='Analyst Intern')
+        control = self.post('/api/application', dict(**shared, requisition='REWORK-CONTROL',
+                        status='interview', interview_at='2026-12-21T10:00+08:00'))['application']
+        for case, line, new_slot, modes in cases:
+            for mode in modes:
+                with self.subTest(case=case, mode=mode):
+                    identity = dict(**shared, requisition=f'REWORK-{case}-{mode}')
+                    before = self.post('/api/application', dict(**identity, status='interview',
+                        submitted_at='2026-12-01', interview_at='2026-12-18T15:00+08:00',
+                        interview_reply_by='2026-12-17'))['application']
+                    text = line + '\nPlease reply by 2026-12-16 22:00 HKT.'
+                    if mode == 'eml':
+                        message = EmailMessage()
+                        message['Subject'] = 'Interview rescheduled'
+                        message['Date'] = 'Wed, 16 Dec 2026 18:00:00 +0800'
+                        message.set_content(f"Company: {identity['company']}\nRole: {identity['title']}\n"
+                                            f"Job ID: {identity['requisition']}\n" + text)
+                        data = dict(eml_base64=b64encode(message.as_bytes()).decode())
+                    else:
+                        data = dict(**identity, text=text, received_at='2026-12-16T18:00+08:00')
+                    preview = self.post('/api/notice/preview', data)
+                    self.assertEqual(preview['match']['match_id'], before['id'])
+                    self.assertEqual(preview['notice']['interview_at'], new_slot)
+                    self.assertEqual('多个可能的面试时间' in preview['notice']['notes'], not new_slot)
+                    applied = self.post('/api/notice/apply', dict(token=preview['token'], application_id=before['id']))
+                    self.assertEqual(applied['application']['interview_at'], new_slot or before['interview_at'])
+                    self.assertEqual(applied['application']['interview_reply_by'], '2026-12-16T22:00+08:00')
+                    with urlopen(self.url+f"/api/calendar?id={before['id']}", timeout=4) as response:
+                        calendar = response.read().decode()
+                    self.assertIn('DTSTART:20261219T070000Z' if new_slot else 'DTSTART:20261218T070000Z', calendar)
+                    self.assertIn('DTSTART:20261216T140000Z', calendar)
+                    self.assertNotIn('DTSTART;VALUE=DATE:', calendar)
+        self.assertEqual(next(a for a in self.get('/api/state')['applications'] if a['id'] == control['id']), control)
+
     def test_interview_inline_reply_timezone_cannot_shift_calendar_slot(self):
         identity = dict(company='Fictional Inline RSVP', title='Analyst Intern', requisition='INLINE-RSVP-1')
         app = self.post('/api/application', dict(identity, status='submitted',
