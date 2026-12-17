@@ -291,10 +291,11 @@ async function pollDashboard(){
         const target=replacement??qs('#dashboard-todo-heading',content);
         if(target){
           target.focus({preventScroll:true});
-          // Reveal only a target clipped by the viewport; avoid jumping when
-          // it is already visible. Measure after opening the disclosure.
+          // Measure after opening the disclosure and include the visible focus
+          // ring (3px outline + 3px offset). Leave fully visible targets alone.
           const {top,bottom}=target.getBoundingClientRect();
-          if(top<0||bottom>document.documentElement.clientHeight){
+          const ring=6;
+          if(top<ring||bottom>document.documentElement.clientHeight-ring){
             target.scrollIntoView({block:'nearest',inline:'nearest',behavior:'instant'});
           }
         }

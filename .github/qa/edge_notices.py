@@ -118,6 +118,8 @@ class NoticeTests(unittest.TestCase):
         ids = [self.add(f"SIM-{n:02d}", "香港", "assessment",
                         deadline=f"2099-01-{10+n:02d} 12:00") for n in range(1, 10)]
         self.page.locator("[data-tab=dashboard]").click()
+        self.page.reload()  # HTTP fixture inserts do not replace in-page state.
+        expect(self.page.locator("[data-dashboard-todo]")).to_have_count(9)
         first = self.page.locator("#dashboard-todo-open-" + ids[0])
         last = self.page.locator("#dashboard-todo-open-" + ids[-1])
         overflow = self.page.locator("#dashboard-more-todos")
@@ -131,6 +133,10 @@ class NoticeTests(unittest.TestCase):
         def visible_focus(node):
             expect(node).to_be_focused()
             expect(node).to_be_in_viewport(ratio=1)
+            self.assertTrue(node.evaluate("""el => {
+                const {top,bottom} = el.getBoundingClientRect();
+                return top >= 6 && bottom <= document.documentElement.clientHeight - 6;
+            }"""), "the focus outline should not be clipped")
 
         first.scroll_into_view_if_needed()
         first.focus()

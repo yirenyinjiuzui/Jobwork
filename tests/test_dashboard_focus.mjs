@@ -142,13 +142,19 @@ try {
   await request('/api/application',{id:extra.id,status:'closed'});
   await run('pollDashboard()');
   assert.equal(document.activeElement.id,'dashboard-todo-heading','if focused task disappears, focus remains in the queue');
+  // A visible button's box can still clip the 6px focus outline.
+  byid(firstId).focus();
+  rectangles.set(firstId,{top:2,bottom:40});
+  await request('/api/application',{id:first.id,next_action:'Another tab changed the next action'});
+  await run('pollDashboard()');
+  assert.equal(document.activeElement,byid(firstId));
   nav[0].focus();
   await request('/api/application',{id:extra.id,status:'assessment'});
   await run('pollDashboard()');
   assert.equal(document.activeElement,nav[0],'do not move focus from navigation');
   assert.deepEqual(scrolls.map(({target,options})=>[target.id,options.block,options.inline]),
-    [[firstId,'nearest','nearest'],[firstId,'nearest','nearest'],['dashboard-todo-heading','nearest','nearest']],
-    'scroll only the three off-screen targets, preserving already visible and navigation focus');
+    [[firstId,'nearest','nearest'],[firstId,'nearest','nearest'],['dashboard-todo-heading','nearest','nearest'],[firstId,'nearest','nearest']],
+    'scroll only the clipped targets and outline, preserving already visible and navigation focus');
 
 }finally{
   server.kill();
