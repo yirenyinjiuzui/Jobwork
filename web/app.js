@@ -288,7 +288,16 @@ async function pollDashboard(){
         const replacement=qs('#'+todoFocus,content);
         const overflow=qs('#dashboard-more-todos',content);
         if(replacement&&overflow?.contains(replacement))overflow.open=true;
-        (replacement??qs('#dashboard-todo-heading',content))?.focus({preventScroll:true});
+        const target=replacement??qs('#dashboard-todo-heading',content);
+        if(target){
+          target.focus({preventScroll:true});
+          // Reveal only a target clipped by the viewport; avoid jumping when
+          // it is already visible. Measure after opening the disclosure.
+          const {top,bottom}=target.getBoundingClientRect();
+          if(top<0||bottom>document.documentElement.clientHeight){
+            target.scrollIntoView({block:'nearest',inline:'nearest',behavior:'instant'});
+          }
+        }
       }
     }
     if(additions.length&&desktopAlerts&&Notification.permission==='granted'){

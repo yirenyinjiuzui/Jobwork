@@ -16,6 +16,7 @@ const server = spawn(python, ['-u', 'server.py', '--data', join(temp, 'test.sqli
 let stderr = '';
 server.stderr.on('data', chunk => stderr += chunk.toString());
 const exited = once(server, 'exit').catch(() => []);
+const rectangles=new Map(), scrolls=[];
 class Element {
   constructor(tag){this.tagName=tag;this.children=[];this.handlers={};this.attrs={};this.dataset={};this.classList={toggle:()=>{}};this.nodeType=1;this.disabled=false;this.value='';this.files=[];}
   append(...children){this.children.push(...children);}
@@ -30,9 +31,9 @@ class Element {
   reportValidity(){return true;}
   click(){}
   remove(){}
-  scrollIntoView(){}
+  scrollIntoView(options){scrolls.push({target:this,options});}
   scrollTo({top}){this.scrollTop=Math.max(0,top);}
-  getBoundingClientRect(){return {top:0,bottom:0};}
+  getBoundingClientRect(){return rectangles.get(this.id)??{top:20,bottom:50};}
   get elements(){return Object.fromEntries(nodes(this).filter(c=>c.name).map(c=>[c.name,c]));}
   querySelector(s){return nodes(this).find(x=>matches(x,s));}
   querySelectorAll(s){return nodes(this).filter(el=>s.split(',').some(selector=>
@@ -50,7 +51,7 @@ const root=new Element('body'), nav=['dashboard','discovery','tracking','profile
 root.append(...nav);
 for(const id of ['content','main','errors','status','clock']){const el=new Element('div');el.id=id;root.append(el);}
 const contentNode=root.querySelector('#content');
-const document={createElement:tag=>new Element(tag),createTextNode:s=>({nodeType:3,textContent:String(s)}),querySelector:s=>root.querySelector(s),querySelectorAll:s=>nodes(root).filter(x=>matches(x,s)),body:root,hidden:false};
+const document={documentElement:{clientHeight:850},createElement:tag=>new Element(tag),createTextNode:s=>({nodeType:3,textContent:String(s)}),querySelector:s=>root.querySelector(s),querySelectorAll:s=>nodes(root).filter(x=>matches(x,s)),body:root,hidden:false};
 function makeTabStorage(){
   const values=new Map();
   return {getItem:key=>values.get(key)??null,setItem:(key,value)=>values.set(key,String(value)),removeItem:key=>values.delete(key)};
@@ -112,11 +113,32 @@ try {
   assert.match(overflow().textContent,/Changed by another tab/);
   assert.equal(overflow().open,true);
   assert.equal(document.activeElement===focusTarget(),true,'keyboard focus must remain on the same application after poll');
+  assert.equal(scrolls.length,0,'updating a visible item must not scroll');
   await document.activeElement.handlers.click();
   assert.equal(byid('app-requisition').value,extra.requisition);
+  scrolls.length=0; // Opening the editor intentionally scrolls to it.
   run("setTab('dashboard')");
+  const listId='dashboard-todo-open-';
+  const first=(await request('/api/state')).today[0];
+  const firstId=listId+first.id;
+  // First -> ninth starts with the overflow collapsed; the new button is below.
+  overflow().open=false;
+  byid(firstId).focus();
+  rectangles.set(firstId,{top:1311,bottom:1345});
+  await request('/api/application',{id:first.id,deadline:'2099-01-28 12:00'});
+  await run('pollDashboard()');
+  assert.equal(document.activeElement,byid(firstId));
+  assert(overflow().open&&nodes(overflow()).includes(byid(firstId)));
+  // Ninth -> first, now above the viewport.
+  rectangles.set(firstId,{top:-145,bottom:-111});
+  await request('/api/application',{id:first.id,deadline:'2099-01-01 08:00'});
+  await run('pollDashboard()');
+  assert.equal(document.activeElement,byid(firstId));
+  assert(!nodes(overflow()).includes(byid(firstId)));
+  // Ninth removed: fallback heading is also above the viewport.
   overflow().open=true;
   focusTarget().focus();
+  rectangles.set('dashboard-todo-heading',{top:-220,bottom:-190});
   await request('/api/application',{id:extra.id,status:'closed'});
   await run('pollDashboard()');
   assert.equal(document.activeElement.id,'dashboard-todo-heading','if focused task disappears, focus remains in the queue');
@@ -124,6 +146,9 @@ try {
   await request('/api/application',{id:extra.id,status:'assessment'});
   await run('pollDashboard()');
   assert.equal(document.activeElement,nav[0],'do not move focus from navigation');
+  assert.deepEqual(scrolls.map(({target,options})=>[target.id,options.block,options.inline]),
+    [[firstId,'nearest','nearest'],[firstId,'nearest','nearest'],['dashboard-todo-heading','nearest','nearest']],
+    'scroll only the three off-screen targets, preserving already visible and navigation focus');
 
 }finally{
   server.kill();
