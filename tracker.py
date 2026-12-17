@@ -30,7 +30,7 @@ _MONTHS = {month: i for i, month in enumerate((
 ).split(), start=1)}
 _MONTH = r'Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?'
 _DATES = [
-    re.compile(r'(?<!\d)(?P<y>20\d{2})(?:[-/.]|\s*年\s*)(?P<m>\d{1,2})(?:[-/.]|\s*月\s*)(?P<d>\d{1,2})(?:\s*[日号號])?(?!\d)', re.I),
+    re.compile(r'(?<!\d)(?P<y>20\d{2})(?:[-/.]|\s*年\s*)(?P<m>\d{1,2})(?:[-/.]|\s*月\s*)(?P<d>\d{1,2})(?:\s*[日号號]|(?!\d))', re.I),
     re.compile(r'(?<!\d)(?:(?P<y>20\d{2})\s+)?(?P<d>\d{1,2})(?:st|nd|rd|th)?[ ,\-]+(?P<english>' + _MONTH + r')\.?\b(?:[ ,\-]+(?P<y2>20\d{2})(?![:\d]))?', re.I),
     re.compile(r'\b(?P<english>' + _MONTH + r')\.?[ ,\-]+(?P<d>\d{1,2})(?:st|nd|rd|th)?\b(?:[ ,\-]+(?P<y>20\d{2})(?![:\d]))?', re.I),
     re.compile(r'(?<![\d年])(?P<m>\d{1,2})\s*月\s*(?P<d>\d{1,2})\s*[日号號]', re.I),
@@ -52,6 +52,7 @@ _REPLY_LIMIT = re.compile(r'\b(?:reply|respond|response|rsvp|confirm(?:ation)?)\
 _CANCELLED = re.compile(r'interview\s+(?:(?:has been|was|is)\s+)?cancel(?:led|ed)|已取消.{0,15}面[试試]|面[试試].{0,15}已取消', re.I)
 # Keep ASCII identifiers and slash paths out, but allow adjacent Chinese text.
 _NON_YEAR_FIRST_SLASH_DATE = re.compile(r'(?<![\w/])(?:0?[1-9]|[12]\d|3[01])/(?:0?[1-9]|[12]\d|3[01])/20\d{2}(?![\w/])', re.ASCII)
+_MULTIPLE_INTERVIEW_TIMES = '检测到多个可能的面试时间，请手动确认。'
 _CANCELLATION_DATE_REVIEW = '通知同时提到面试取消和日期，无法确定是原场次还是新安排；请核对后手动确认，不会自动更改台账。'
 _NOT_OLD = re.compile(r'previous(?:ly)?|original(?:ly)?|formerly|old (?:time|date)|原定|原时间|原時間|旧时|舊時', re.I)
 _NEW = re.compile(r'rescheduled\s*(?:to|for)|new\s+(?:time|date|deadline)|updated\s+(?:time|date|deadline)|extended\s+to|改[为為到至]|新(?:时间|時間|日期|截止)|延期至|延長至|延长至|调整[至到为]|調整[至到為]', re.I)
@@ -283,7 +284,8 @@ def _date_hits(line, received):
                     continue
                 hh, mm = int(parsed[1]), int(parsed[2] or 0)
                 zone = timezone(timedelta(hours=hh, minutes=mm) * (1 if raw[1] == '+' else -1))
-            elif re.search(r'\b(?:UTC|GMT)\b', candidate, re.I) or z_at_start:
+            # Latin timezone tokens may touch a Chinese conjunction (UTC或).
+            elif re.search(r'\b(?:UTC|GMT)\b', candidate, re.I | re.ASCII) or z_at_start:
                 zone = timezone.utc
             elif re.search(r'\b(?:EST|EDT|PST|PDT|BST|CST|IST|CEST|CET)\b', candidate, re.I):
                 hits.append((m.start(), m.end() + clock.end(), '', 'unknown', '时区缩写不明确，请手动核对。'))
@@ -316,6 +318,7 @@ def _interview_date_field(before, after, fallback):
 def _date_candidates(text, status, received):
     warnings = []
     by_field = {'deadline': [], 'interview_at': [], 'interview_reply_by': []}
+    interview_alternative_priorities = set()
     lines = text.splitlines()
     for i, line in enumerate(lines):
         line = line.strip()
@@ -327,6 +330,7 @@ def _date_candidates(text, status, received):
         deadline = bool(_DEADLINE.search(context))
         event = bool(_EVENT.search(context)) or (status == 'interview' and bool(re.search(r'(?:new |updated )?(?:date|time|日期|时间|時間)\s*[:：]', context, re.I)))
         hits = _date_hits(line, received)
+        previous_slot = None
         for pos, (start, end, value, precision, note) in enumerate(hits):
             prefix = line[:start]
             nearest_new = list(_NEW.finditer(prefix))
@@ -357,6 +361,15 @@ def _date_candidates(text, status, received):
                 field = _interview_date_field(lead, tail, field)
             if field:
                 by_field[field].append((priority, value, precision, note))
+            if field == 'interview_at':
+                if previous_slot:
+                    prev_pos, prev_end, prev_priority, prev_value = previous_slot
+                    if (pos == prev_pos + 1 and value != prev_value
+                            and re.search(r'\bor\b|或', line[prev_end:start], re.I)):
+                        # An explicit connector wins over wording such as
+                        # “或改为”, which otherwise gives the second slot priority.
+                        interview_alternative_priorities.add(max(priority, prev_priority))
+                previous_slot = (pos, end, priority, value)
     for m in _RELATIVE.finditer(text):
         field = 'deadline'
         if status == 'interview':
@@ -388,7 +401,10 @@ def _date_candidates(text, status, received):
         best = max(((row[0], row[2] != 'estimated') for row in vals), default=(0, False))
         shortlist = [row for row in vals if (row[0], row[2] != 'estimated') == best]
         unique = {row[1]: row for row in shortlist}
-        if len(unique) == 1:
+        if field == 'interview_at' and best[0] in interview_alternative_priorities:
+            result[field], precisions[field] = '', 'unknown'
+            warnings.append(_MULTIPLE_INTERVIEW_TIMES)
+        elif len(unique) == 1:
             _, value, precision, note = next(iter(unique.values()))
             result[field], precisions[field] = value, precision
             if note:
@@ -396,7 +412,7 @@ def _date_candidates(text, status, received):
         else:
             result[field], precisions[field] = '', 'unknown'
             if len(unique) > 1:
-                warnings.append('检测到多个可能的面试时间，请手动确认。' if field == 'interview_at' else '检测到多个可能的截止时间，请手动确认。')
+                warnings.append(_MULTIPLE_INTERVIEW_TIMES if field == 'interview_at' else '检测到多个可能的截止时间，请手动确认。')
     return result, precisions, list(dict.fromkeys(warnings))
 
 
@@ -454,7 +470,7 @@ def _parse_text(text, received_at=None, source_url='', company='', title='', req
     # A template may repeat the cancelled appointment in its Date/Time
     # section. Do not treat it as a replacement or clear a different slot.
     cancellation_date_conflict = cancellation and (bool(dates['interview_at'])
-        or '检测到多个可能的面试时间，请手动确认。' in date_warnings
+        or _MULTIPLE_INTERVIEW_TIMES in date_warnings
         or next(_interview_date_mentions(active), None) is not None)
     if cancellation_date_conflict:
         warnings.append(_CANCELLATION_DATE_REVIEW)
@@ -682,6 +698,7 @@ def _parse_notice_parts(parts, received_at, source_url, company, title, requisit
     status = next(iter(states)) if len(states) == 1 else 'waiting'
     chosen = next((p for p in candidates if p['has_explicit_status'] and p['status'] == status), None)
     notice = dict(chosen or _parse_text('', received_at=received_at))
+    notice['date_precision'] = dict(notice['date_precision'])
     # Never borrow a date from the alternative silently when it disagrees.
     if status == 'interview':
         for part, candidate in zip(parts, candidates):
@@ -691,7 +708,10 @@ def _parse_notice_parts(parts, received_at, source_url, company, title, requisit
                 candidate['warnings'].extend(warnings)
     for field in ('deadline', 'interview_at', 'interview_reply_by'):
         vals = {p[field] for p in candidates if p[field]}
-        if len(vals) > 1:
+        if field == 'interview_at' and any(_MULTIPLE_INTERVIEW_TIMES in p['warnings'] for p in candidates):
+            notice[field] = ''
+            notice['date_precision'][field] = 'unknown'
+        elif len(vals) > 1:
             reasons.append('邮件各部分的日期不一致，请人工核对')
         elif len(vals) == 1:
             value = next(iter(vals)); notice[field] = value
