@@ -30,7 +30,7 @@ _MONTHS = {month: i for i, month in enumerate((
 ).split(), start=1)}
 _MONTH = r'Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?'
 _DATES = [
-    re.compile(r'(?<!\d)(?P<y>20\d{2})(?:[-/.]|\s*年\s*)(?P<m>\d{1,2})(?:[-/.]|\s*月\s*)(?P<d>\d{1,2})(?:\s*[日号號])?(?!\d)', re.I),
+    re.compile(r'(?<!\d)(?P<y>20\d{2})(?:[-/.]|\s*年\s*)(?P<m>\d{1,2})(?:[-/.]|\s*月\s*)(?P<d>\d{1,2})(?:\s*[日号號]|(?!\d))', re.I),
     re.compile(r'(?<!\d)(?:(?P<y>20\d{2})\s+)?(?P<d>\d{1,2})(?:st|nd|rd|th)?[ ,\-]+(?P<english>' + _MONTH + r')\.?\b(?:[ ,\-]+(?P<y2>20\d{2})(?![:\d]))?', re.I),
     re.compile(r'\b(?P<english>' + _MONTH + r')\.?[ ,\-]+(?P<d>\d{1,2})(?:st|nd|rd|th)?\b(?:[ ,\-]+(?P<y>20\d{2})(?![:\d]))?', re.I),
     re.compile(r'(?<![\d年])(?P<m>\d{1,2})\s*月\s*(?P<d>\d{1,2})\s*[日号號]', re.I),
@@ -284,7 +284,8 @@ def _date_hits(line, received):
                     continue
                 hh, mm = int(parsed[1]), int(parsed[2] or 0)
                 zone = timezone(timedelta(hours=hh, minutes=mm) * (1 if raw[1] == '+' else -1))
-            elif re.search(r'\b(?:UTC|GMT)\b', candidate, re.I) or z_at_start:
+            # Latin timezone tokens may touch a Chinese conjunction (UTC或).
+            elif re.search(r'\b(?:UTC|GMT)\b', candidate, re.I | re.ASCII) or z_at_start:
                 zone = timezone.utc
             elif re.search(r'\b(?:EST|EDT|PST|PDT|BST|CST|IST|CEST|CET)\b', candidate, re.I):
                 hits.append((m.start(), m.end() + clock.end(), '', 'unknown', '时区缩写不明确，请手动核对。'))
@@ -363,9 +364,11 @@ def _date_candidates(text, status, received):
             if field == 'interview_at':
                 if previous_slot:
                     prev_pos, prev_end, prev_priority, prev_value = previous_slot
-                    if (pos == prev_pos + 1 and priority == prev_priority and value != prev_value
+                    if (pos == prev_pos + 1 and value != prev_value
                             and re.search(r'\bor\b|或', line[prev_end:start], re.I)):
-                        interview_alternative_priorities.add(priority)
+                        # An explicit connector wins over wording such as
+                        # “或改为”, which otherwise gives the second slot priority.
+                        interview_alternative_priorities.add(max(priority, prev_priority))
                 previous_slot = (pos, end, priority, value)
     for m in _RELATIVE.finditer(text):
         field = 'deadline'
