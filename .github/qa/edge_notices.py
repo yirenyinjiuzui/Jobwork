@@ -113,6 +113,49 @@ class NoticeTests(unittest.TestCase):
         self.assertEqual(writes, [])
         self.assertEqual(before, self.state())
 
+    def test_dashboard_poll_keeps_reordered_focus_in_view(self):
+        self.page.set_viewport_size({"width": 1280, "height": 500})
+        ids = [self.add(f"SIM-{n:02d}", "香港", "assessment",
+                        deadline=f"2099-01-{10+n:02d} 12:00") for n in range(1, 10)]
+        self.page.locator("[data-tab=dashboard]").click()
+        first = self.page.locator("#dashboard-todo-open-" + ids[0])
+        last = self.page.locator("#dashboard-todo-open-" + ids[-1])
+        overflow = self.page.locator("#dashboard-more-todos")
+
+        def update(row_id, **fields):
+            response = self.page.request.post(self.url + "/api/application",
+                                              data={"id": int(row_id), **fields})
+            self.assertTrue(response.ok)
+            self.page.evaluate("() => pollDashboard()")
+
+        def visible_focus(node):
+            expect(node).to_be_focused()
+            expect(node).to_be_in_viewport(ratio=1)
+
+        first.scroll_into_view_if_needed()
+        first.focus()
+        update(ids[0], deadline="2099-01-28 12:00")
+        expect(overflow.locator("#dashboard-todo-open-" + ids[0])).to_be_visible()
+        visible_focus(first)
+        update(ids[0], deadline="2099-01-11 12:00")
+        visible_focus(first)
+
+        y = self.page.evaluate("scrollY")
+        update(ids[0], next_action="核对虚构通知")
+        visible_focus(first)
+        self.assertEqual(self.page.evaluate("scrollY"), y)
+
+        last.scroll_into_view_if_needed()
+        last.focus()
+        update(ids[-1], status="closed")
+        visible_focus(self.page.locator("#dashboard-todo-heading"))
+        nav = self.page.locator("[data-tab=dashboard]")
+        nav.focus()
+        y = self.page.evaluate("scrollY")
+        update(ids[-1], status="waiting")
+        expect(nav).to_be_focused()
+        self.assertEqual(self.page.evaluate("scrollY"), y)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
