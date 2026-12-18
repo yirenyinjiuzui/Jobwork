@@ -364,6 +364,26 @@ class DiscoveryTests(unittest.TestCase):
         self.assertEqual(a["url"], first)
         self.assertEqual(b["url"], second)
 
+    def test_description_deadline_never_truncates_a_timestamp_to_a_date(self):
+        cases = (
+            ("2027-01-02T18:30:22.125Z", "2027-01-02T18:30:22.125000+00:00"),
+            ("2027-01-02 18:30:22.000001+0800", "2027-01-02T18:30:22.000001+08:00"),
+            ("2027-01-02T18:30:22+08:00", "2027-01-02T18:30:22+08:00"),
+            ("2027-01-02T18:30:22.1234567Z", ""),
+            ("2027-01-02T18:30", ""),
+            ("2027-01-02 18:30", ""),
+            ("2027年1月2日 18:30", ""),
+            ("2027-01-02T18:30+99:00", ""),
+            ("2027-01-02 (date only)", "2027-01-02"),
+            ("2027年1月2日（仅日期）", "2027-01-02"),
+        )
+        for token, expected in cases:
+            with self.subTest(token=token):
+                job, = d.fetch_jobs(GH, transport=lambda *_: {
+                    "jobs": [gh_row(content=f"<p>Application deadline: {token}</p>")]
+                })
+                self.assertEqual(job["deadline"], expected)
+
     def test_invalid_or_non_explicit_dates_not_inferred(self):
         job, = d.fetch_jobs(GH, transport=lambda *_: {"jobs": [
             gh_row(content="Training starts 2026-02-25. Apply by Friday.", deadline="2026-02-30")]})
