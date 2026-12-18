@@ -780,6 +780,7 @@ function tracking(){
     .map(x=>String(x).split(/[\\/]/).filter(Boolean).slice(-1)[0]).filter(Boolean);
   const editorCalendar=node('div','calendar-action',calendarContents(a));editorCalendar.id='editor-calendar';
   const editorFields={};
+  const estimatedSubmission=a.date_precision?.submitted_at==='estimated'&&Boolean(a.submitted_at);
   const editorForm=form(node('div','fields',
       field('app','company','公司',{value:a.company,required:true}),
       field('app','title','岗位名称',{value:a.title,required:true}),
@@ -788,6 +789,8 @@ function tracking(){
       field('app','career_type','岗位类型',{kind:'select',value:a.career_type||'other',options:Object.entries(typeLabels)}),
       field('app','status','当前状态',{kind:'select',value:a.status||'saved',options:Object.entries(statusLabels)}),
       field('app','submitted_at','实际投递时间（香港，可留空）',{value:fieldDate(a.submitted_at),placeholder:'2026-11-01 10:00',hint:'填写实际提交申请的时间；不是录入时间或面试时间。不确定请留空。'}),
+      estimatedSubmission?field('app','confirm-submission-date','确认上方推算值为实际投递时间',{kind:'checkbox',value:'yes',
+        hint:'若时间不同，直接改正上方时间。只保存其他字段不会确认推算日期。'}):null,
       field('app','deadline','申请或其他流程截止（香港）',{value:fieldDate(a.deadline),placeholder:'2026-12-01 或 2026-12-01 18:00',hint:a.status==='interview'&&a.deadline?'原截止保留供核对。如果招聘方要求限时回复，请填写面试回复期限。':''}),
       field('app','interview_at','面试时间（香港）',{value:fieldDate(a.interview_at),placeholder:'2026-12-01 18:00'}),
       field('app','interview_reply_by','面试回复期限（香港，可留空）',{value:fieldDate(a.interview_reply_by),placeholder:'2026-12-01 或 2026-12-01 18:00'}),
@@ -797,10 +800,12 @@ function tracking(){
       field('app','source_url','来源链接',{kind:'url',value:a.source_url,full:true,placeholder:'https://…'})),
       f=>{
         const d=actualData(f);
+        const confirmSubmission=Boolean(f.elements['confirm-submission-date']?.checked);
+        delete d['confirm-submission-date'];
         if(a.id){
           const expected={};
           for(const k of Object.keys(editorFields)){
-            if(d[k]===editorFields[k].display)delete d[k];
+            if(d[k]===editorFields[k].display&&!(k==='submitted_at'&&confirmSubmission))delete d[k];
             else expected[k]=editorFields[k].stored;
           }
           if(!Object.keys(expected).length){announce('没有需要保存的改动。');return;}
@@ -815,11 +820,12 @@ function tracking(){
       },a.id?'保存修改':'添加记录',
       a.id?[btn('切换到新增',()=>openEditor(null))]:[]);
   for(const [key,display] of Object.entries(actualData(editorForm))){
-    editorFields[key]={display,stored:plain(a[key])};
+    if(key!=='confirm-submission-date')editorFields[key]={display,stored:plain(a[key])};
   }
   function openEditor(id){
     if(!equalId(a.id,id)){
-      const dirty=Object.entries(actualData(editorForm)).some(([key,value])=>value!==editorFields[key]?.display);
+      const dirty=Boolean(editorForm.elements['confirm-submission-date']?.checked)||
+        Object.entries(actualData(editorForm)).some(([key,value])=>key!=='confirm-submission-date'&&value!==editorFields[key]?.display);
       if(dirty&&!window.confirm('当前投递编辑有未保存的修改。放弃这些修改并切换吗？'))return;
       currentEdit=id;
       render();
