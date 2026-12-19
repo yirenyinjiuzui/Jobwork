@@ -50,6 +50,39 @@ class CalendarTests(unittest.TestCase):
             store.save_application(dict(id=app['id'],interview_reply_by=''))
             check('待参加面试',['DTSTART;VALUE=DATE:20261130'])
 
+    def test_offer_notice_does_not_inherit_an_earlier_stage_deadline(self):
+        with TemporaryDirectory() as tmp:
+            file=Path(tmp)/'offer.sqlite3'
+            store=Store(file)
+            common=dict(company='Fictional Bay',title='Software Intern')
+            target=store.save_application(dict(common,requisition='HK1',status='saved',deadline='2026-12-31'))
+            other=store.save_application(dict(common,requisition='SZ2',status='assessment',deadline='2027-01-02'))
+            clock=datetime(2026,12,27,10,tzinfo=HK)
+            def apply(text,sent):
+                result=store.import_notice(parse_notice(text,sent),id=target['id'])
+                self.assertTrue(result['applied'])
+                return result['application']
+            interview=apply('Interview invitation. Date/Time: 2026-12-26 10:30 HKT.','2026-12-20 10:00')
+            self.assertEqual(interview['deadline'],'2026-12-31')
+            offer=apply('Formal offer. Please see the attached terms.','2026-12-27 09:00')
+            self.assertEqual(offer['status'],'offer')
+            self.assertEqual(offer['deadline'],'')
+            self.assertNotIn('deadline',offer['date_precision'])
+            fresh=Store(file)
+            visible={row['id']:row for row in prioritize(fresh.applications(),clock)}
+            self.assertIn('日期待确认',visible[target['id']]['reason'])
+            record,ns=fresh.calendar_row(target['id'])
+            with self.assertRaises(ValueError):
+                export_application(record,ns)
+            self.assertEqual(fresh.calendar_row(other['id'])[0],other)
+            dated=apply('Formal offer. Deadline: 2027-01-05 17:30 HKT.','2026-12-28 09:00')
+            self.assertEqual(dated['deadline'],'2027-01-05T17:30+08:00')
+            self.assertEqual(dated['date_precision']['deadline'],'exact')
+            followup=apply('Formal offer. Updated employment terms attached.','2026-12-29 09:00')
+            self.assertEqual(followup['deadline'],dated['deadline'])
+            record,ns=Store(file).calendar_row(target['id'])
+            self.assertIn('DTSTART:20270105T093000Z',export_application(record,ns).decode())
+
     def test_safe_escaping_and_utf8_folding(self):
         record=dict(id=1,company='实习研究公司'*40+'\r\nATTENDEE:ab,cd;ef',
                     title='Engineer',status='assessment',deadline='2027-01-04T18:00')
