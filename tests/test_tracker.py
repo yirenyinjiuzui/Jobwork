@@ -60,6 +60,38 @@ class NoticeTests(unittest.TestCase):
             self.assertEqual(notice['deadline'],expected)
             self.assertEqual(notice['requires_review'],not expected)
 
+    def test_offer_conflicts_require_manual_review_across_paste_and_mail(self):
+        fixtures = (
+            ('Please accept by 2027-01-05 or 2027-01-06.', None, ''),
+            ('Please accept by 2027-01-05 or 2027-01-05.', None, '2027-01-05'),
+            ('Please accept by 2027-01-05.\nDeadline: 2027-01-06.', None, ''),
+            ('Please accept by 2027-01-05.\nDeadline: 2027-01-05.', None, '2027-01-05'),
+            ('Please accept by 2027-01-06.', '<p>Please accept by 2027-01-05.</p><p>Deadline: 2027-01-06.</p>', ''),
+            ('Please accept by 2027-01-05 17:30 HKT.', '<p>Please accept by 2027-01-05T09:30Z.</p><p>Deadline: 2027-01-05 17:30 HKT.</p>', '2027-01-05T17:30+08:00'),
+            ('Please accept by 2027-01-05.\nStart date: 2027-02-01.', None, '2027-01-05'),
+        )
+        for plain, html, expected in fixtures:
+            for entry in ('paste', 'eml') if html is None else ('eml',):
+                with self.subTest(plain=plain, html=html, entry=entry):
+                    kwargs = dict(company='Fictional Bay', title='Software Intern', requisition='HK1')
+                    if entry == 'paste':
+                        notice = parse_notice('Formal offer.\n'+plain, '2026-12-24 09:00', **kwargs)
+                    else:
+                        message = EmailMessage()
+                        message['Subject'] = 'Formal offer'
+                        message.set_content(plain)
+                        if html:
+                            message.add_alternative(html, subtype='html')
+                        notice = parse_eml_notice(parse_eml(message.as_bytes()), '2026-12-24 09:00', **kwargs)
+                    self.assertEqual(notice['deadline'], expected)
+                    self.assertEqual(bool(notice.get('requires_review')), not expected)
+                    self.assertEqual(notice['status'], 'offer' if expected else 'waiting')
+                    if not expected:
+                        self.assertFalse(notice['has_explicit_status'])
+                        applications = [{**kwargs, 'id':'hk'}, {**kwargs, 'requisition':'SZ2', 'id':'sz'}]
+                        self.assertIsNone(match_application(notice, applications)['match_id'])
+                        self.assertTrue(any('手动确认' in w or '人工核对' in w for w in notice['warnings']))
+
     def test_interview_original_stale_after_new_confirmation(self):
         old = self.parse('Interview invitation\nDate/Time: 24 Nov 2026 3:00am (GMT+08:00)', '2026-11-17T14:00:00+08:00')
         new = self.parse('Interview was rescheduled.\nDate/Time: 23 Nov 2026 2:00pm-3:00pm (GMT+08:00) Beijing')

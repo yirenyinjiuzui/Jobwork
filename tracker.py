@@ -333,6 +333,7 @@ def _date_candidates(text, status, received, *, offer_accept_only=False):
         event = bool(_EVENT.search(context)) or (status == 'interview' and bool(re.search(r'(?:new |updated )?(?:date|time|日期|时间|時間)\s*[:：]', context, re.I)))
         hits = _date_hits(line, received)
         previous_slot = None
+        previous_acceptance = None
         for pos, (start, end, value, precision, note) in enumerate(hits):
             prefix = line[:start]
             nearest_new = list(_NEW.finditer(prefix))
@@ -345,7 +346,16 @@ def _date_candidates(text, status, received, *, offer_accept_only=False):
             # directly to this date in an explicit Offer, not another clause.
             lead = re.split(r'[。；;!?！？]|\.\s+', prefix)[-1]
             offer_acceptance = status == 'offer' and bool(_OFFER_ACCEPT_BY.fullmatch(lead))
+            if status == 'offer' and previous_acceptance:
+                prev_pos, prev_end, prev_priority = previous_acceptance
+                if pos == prev_pos + 1 and re.fullmatch(r'\s*[,，]?\s*(?:or|或|或者)\s*', line[prev_end:start], re.I):
+                    offer_acceptance = True
+                    priority = prev_priority
+            if offer_acceptance:
+                previous_acceptance = (pos, end, priority)
             if not value:
+                if previous_acceptance and previous_acceptance[0] == pos and not _OFFER_ACCEPT_BY.fullmatch(lead):
+                    warnings.append(_MULTIPLE_DEADLINES)
                 if (deadline or event or offer_acceptance) and note:
                     warnings.append(note)
                 continue
@@ -478,8 +488,10 @@ def _parse_text(text, received_at=None, source_url='', company='', title='', req
     cancellation_date_conflict = cancellation and (bool(dates['interview_at'])
         or _MULTIPLE_INTERVIEW_TIMES in date_warnings
         or next(_interview_date_mentions(active), None) is not None)
+    offer_date_conflict = status == 'offer' and _MULTIPLE_DEADLINES in date_warnings
     if cancellation_date_conflict:
         warnings.append(_CANCELLATION_DATE_REVIEW)
+    if cancellation_date_conflict or offer_date_conflict:
         status, explicit, confidence = 'waiting', False, 'low'
         dates = dict.fromkeys(dates, '')
         precisions = {}
@@ -494,7 +506,7 @@ def _parse_text(text, received_at=None, source_url='', company='', title='', req
     return {**identity, **dates, 'status': status, 'next_action': ('确认是否还有下一轮安排' if completion else '向招聘方确认是否重新安排面试' if cancelled else STATUS_ACTION[status]) if explicit else '',
             'evidence':[{'source':'粘贴通知当前正文','field':'text','value':'','quote':_mail_scope(original)[:800]}] if original else [],
             'confidence': confidence, 'has_explicit_status': explicit, 'completion': completion,
-            **({'requires_review': True} if cancellation_date_conflict else {}),
+            **({'requires_review': True} if cancellation_date_conflict or offer_date_conflict else {}),
             'interview_cancelled': cancelled,
             'rescheduled': bool(re.search(r'reschedul|改期|重新安排',active,re.I)),
             'sent_precision': 'date' if len(_clean(received_at))==10 else 'exact' if received else 'unknown',
@@ -713,17 +725,22 @@ def _parse_notice_parts(parts, received_at, source_url, company, title, requisit
                 candidate.update(dates, date_precision=precision)
                 candidate['warnings'].extend(warnings)
     if status == 'offer':
-        # The explicit Offer status may appear only in the subject. Recheck
-        # otherwise unclassified parts for the narrow, direct acceptance cue.
+        # A subject can supply the Offer context. Recheck only parts with an
+        # acceptance cue, but compare it with their ordinary deadlines too.
         for part, candidate in zip(parts, candidates):
-            if candidate['has_explicit_status'] or candidate['deadline']:
+            if candidate['has_explicit_status']:
                 continue
-            dates, precision, warnings = _date_candidates(part['text'], status, _utc(received_at),
-                                                           offer_accept_only=True)
-            candidate['warnings'].extend(warnings)
-            if dates['deadline']:
-                candidate['deadline'] = dates['deadline']
-                candidate['date_precision']['deadline'] = precision['deadline']
+            active = _strip_history(unicodedata.normalize('NFKC', part['text']))
+            received = _utc(received_at)
+            acceptance, _, warnings = _date_candidates(active, status, received, offer_accept_only=True)
+            if not acceptance['deadline'] and not warnings:
+                continue
+            dates, precision, all_warnings = _date_candidates(active, status, received)
+            candidate['warnings'].extend(warnings + all_warnings)
+            if acceptance['deadline'] and dates['deadline'] and acceptance['deadline'] != dates['deadline']:
+                candidate['warnings'].append(_MULTIPLE_DEADLINES)
+            candidate['deadline'] = dates['deadline']
+            candidate['date_precision']['deadline'] = precision['deadline']
         if any(_MULTIPLE_DEADLINES in p['warnings'] for p in candidates):
             reasons.append(_MULTIPLE_DEADLINES)
     for field in ('deadline', 'interview_at', 'interview_reply_by'):
