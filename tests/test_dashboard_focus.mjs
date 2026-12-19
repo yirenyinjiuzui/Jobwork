@@ -263,6 +263,59 @@ try {
     assert.deepEqual(after.applications,before.applications,'neither loading nor preview writes to the ledger');
   }
 
+  // Pass the preview and state responses through independently controlled gates.
+  const deferred=()=>{
+    let release;
+    const promise=new Promise(resolve=>{release=resolve;});
+    return {release,promise};
+  };
+  for(const previewFirst of [true,false]){
+    for(const unique of [false,true]){
+      const stateGate=deferred(), previewGate=deferred(), previewReady=deferred(), previewRead=deferred();
+      const posts=[];
+      run=init({storage:makeTabStorage(),fetchRequest:async(p,i)=>{
+        if(i.method==='POST')posts.push(p);
+        if(p==='/api/state')await stateGate.promise;
+        const response=await fetch(host+p,i);
+        if(p!=='/api/notice/preview')return response;
+        const parsed=await response.json();
+        previewReady.release(parsed);
+        await previewGate.promise;
+        return {ok:response.ok,status:response.status,json:async()=>{previewRead.release();return parsed;}};
+      }});
+      nav.find(x=>x.dataset.tab==='tracking').handlers.click();
+      fillDraft();
+      if(unique)byid('notice-requisition').value='HK1';
+      const form=nodes(contentNode).find(f=>f.tagName==='form'&&f.elements.text===byid('notice-text'));
+      const submitButton=form.querySelector('[type=submit]');
+      assert.deepEqual(posts,[]);
+      form.handlers.submit({preventDefault(){}});
+      const result=await previewReady.promise;
+      assert.equal(Boolean(result.match.ambiguous),!unique);
+      if(unique)assert.equal(String(result.match.match_id),String(rows[0].id));
+      let prematureConfirmation=false;
+      if(previewFirst){
+        previewGate.release();
+        await previewRead.promise;
+        await new Promise(resolve=>setImmediate(resolve));
+        prematureConfirmation=Boolean(document.querySelector('#review-target'));
+      }
+      stateGate.release();
+      for(let i=0;i<200&&!run('state.applications.length');i++)await new Promise(r=>setTimeout(r,10));
+      assert.equal(run('state.applications.length'),before.applications.length);
+      if(!previewFirst)previewGate.release();
+      for(let i=0;i<200&&submitButton.disabled;i++)await new Promise(r=>setTimeout(r,10));
+      assert.equal(submitButton.disabled,false);
+      assert.deepEqual(posts,['/api/notice/preview']);
+      const target=byid('review-target');
+      for(const row of rows)assert(nodes(target).some(x=>x.tagName==='option'&&x.value===String(row.id)),
+        `existing ${row.requisition} selectable; preview first=${previewFirst}; unique=${unique}`);
+      assert.equal(target.value,unique?String(rows[0].id):'');
+      assert.equal(prematureConfirmation,false,'cannot confirm while the ledger is still loading');
+      assert.deepEqual((await (await fetch(host+'/api/state')).json()).applications,before.applications);
+    }
+  }
+
 }finally{
   server.kill();
   await exited;

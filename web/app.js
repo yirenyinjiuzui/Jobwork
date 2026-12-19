@@ -47,7 +47,7 @@ function rememberJobSourceFilter(value){
   }catch{/* Filtering still works if browser storage is blocked. */}
 }
 let state=emptyState(), tab='dashboard', currentEdit=null, companyEdit=null, sourceEdit=null, search='', statusFilter='', applicationTypeFilter='', jobSearch='', jobRoute='', jobLinkFilter=readJobLinkFilter(), openOnly=true, generation=0;
-let resumeSchema;
+let resumeSchema, pendingInitialState;
 let profileHasChanges=null;
 const pages=['dashboard','discovery','tracking','profile'];
 
@@ -128,7 +128,12 @@ async function request(url,body){
   }
   return obj;
 }
-async function refresh(){
+function refresh(){
+  const result=loadState();
+  if(!resumeSchema)pendingInitialState=result;
+  return result;
+}
+async function loadState(){
   const thisGen=++generation;
   const [next,schema]=await Promise.all([request('/api/state'),resumeSchema||request('/resume-fields.json')]);
   if(thisGen!==generation)return;
@@ -1154,6 +1159,17 @@ function noticeCard(app){
       if(!d.text&&!file)throw new Error('请先粘贴通知内容，或选一个 .eml 文件。');
       if(file)d.eml_base64=await readAsBase64(file,2_000_000);
       const preview=await request('/api/notice/preview',d);
+      if(!resumeSchema){
+        // A fast preview can finish before the initial ledger load. Never
+        // offer confirmation (including creating a new record) on empty startup data.
+        while(pendingInitialState&&!resumeSchema){
+          const loading=pendingInitialState;
+          await loading;
+          if(loading===pendingInitialState)break;
+        }
+        if(!content.contains(f))return;
+        if(!resumeSchema)throw new Error('投递列表尚未加载，请加载完成后重新预览。');
+      }
       previewHolder.append(renderPreview(preview));
       previewHolder.querySelector('h3')?.focus({preventScroll:true});previewHolder.scrollIntoView({block:'nearest'});
     },'解析并预览');
