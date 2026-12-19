@@ -57,11 +57,11 @@ function makeTabStorage(){
   return {getItem:key=>values.get(key)??null,setItem:(key,value)=>values.set(key,String(value)),removeItem:key=>values.delete(key)};
 }
 const tabStorage=makeTabStorage();
-function init({hash='',storage=tabStorage}={}){
+function init({hash='',storage=tabStorage,fetchRequest=(p,i)=>fetch(host+p,i)}={}){
 const location={origin:host,hash};
 const window={sessionStorage:storage,handlers:{},history:{state:null,replaceState(s,t,hash){this.state=s;location.hash=hash;}},
   addEventListener(event,fn){this.handlers[event]=fn;},scrollTo(){},confirm(){return true;}};
-const context={document,location,window, URL:BrowserURL,URLSearchParams,Blob,Date,Intl,FileReader:class{readAsDataURL(file){this.result='data:message/rfc822;base64,'+Buffer.from(file.content).toString('base64');this.onload();}},fetch:(p,i)=>fetch(host+p,i),setInterval(){},setTimeout,queueMicrotask,FormData:class{constructor(f){return Object.entries(f.elements).filter(([,e])=>e.type!=='file').map(([k,e])=>[k,e.value]);}}};
+const context={document,location,window, URL:BrowserURL,URLSearchParams,Blob,Date,Intl,FileReader:class{readAsDataURL(file){this.result='data:message/rfc822;base64,'+Buffer.from(file.content).toString('base64');this.onload();}},fetch:fetchRequest,setInterval(){},setTimeout,queueMicrotask,FormData:class{constructor(f){return Object.entries(f.elements).filter(([,e])=>e.type!=='file').map(([k,e])=>[k,e.value]);}}};
 vm.createContext(context);
 vm.runInContext(fs.readFileSync(join(project,'web','app.js'),'utf8'),context);
 return expr=>vm.runInContext(expr,context);
@@ -173,6 +173,60 @@ try {
   assert.equal(button.disabled,false);
   assert.equal(run(`state.applications.find(x=>x.id===${confirmed.id}).date_precision.submitted_at`),'date');
   assert.equal(document.querySelector('#app-confirm-submission-date'),undefined);
+
+  // The actual startup render must not consume a draft pasted while /api/state is in flight.
+  const draft={company:'虚构海湾信息科技有限公司',title:'软件开发实习生',
+    text:'  Interview invitation. Date/Time: 2027-01-07 10:00 HKT.\n',received_at:'2026-12-19 09:00'};
+  const rows=[];
+  for(const requisition of ['HK1','SZ2']){
+    rows.push((await request('/api/application',{company:draft.company,title:draft.title,
+      status:'submitted',requisition})).application);
+  }
+  const before=await (await fetch(host+'/api/state')).json();
+  const readDraft=()=>Object.fromEntries(Object.keys(draft).map(k=>[k,byid('notice-'+k).value]));
+  const fillDraft=()=>{for(const [k,v] of Object.entries(draft))byid('notice-'+k).value=v;};
+  for(const early of [true,false]){
+    const calls=[];
+    let release, rendered;
+    const gate=new Promise(resolve=>{release=resolve;});
+    const renderDone=new Promise(resolve=>{rendered=resolve;});
+    run=init({storage:makeTabStorage(),fetchRequest:async(p,i)=>{
+      calls.push([p,i]);
+      if(p==='/api/state')await gate;
+      return fetch(host+p,i);
+    }});
+    nav.find(x=>x.dataset.tab==='tracking').handlers.click();
+    assert(Object.values(readDraft()).every(v=>v===''));
+    if(early)fillDraft();
+    const originalReplace=contentNode.replaceChildren;
+    contentNode.replaceChildren=function(...items){
+      originalReplace.call(this,...items);
+      contentNode.replaceChildren=originalReplace;
+      rendered();
+    };
+    release();
+    const timeout=setTimeout(()=>rendered(),5000);
+    await renderDone;
+    clearTimeout(timeout);
+    assert.equal(run('state.applications.length'),before.applications.length,'startup data rendered');
+    if(!early)fillDraft();
+    assert.deepEqual(readDraft(),draft,`draft typed ${early?'before':'after'} first response`);
+    assert.equal(calls.filter(([,i])=>i.method==='POST').length,0,'loading never submits');
+    const noticeForm=nodes(contentNode).find(f=>f.tagName==='form'&&f.elements.text===byid('notice-text'));
+    const submitButton=noticeForm.querySelector('[type=submit]');
+    noticeForm.handlers.submit({preventDefault(){}});
+    for(let i=0;i<200&&submitButton.disabled;i++)await new Promise(r=>setTimeout(r,10));
+    assert.equal(submitButton.disabled,false);
+    const posts=calls.filter(([,i])=>i.method==='POST');
+    assert.deepEqual(posts.map(([p])=>p),['/api/notice/preview']);
+    const sent=JSON.parse(posts[0][1].body);
+    for(const [k,v] of Object.entries(draft))assert.equal(sent[k],v.trim());
+    const target=byid('review-target');
+    assert.equal(target.value,'','same-name applications need an explicit selection');
+    for(const row of rows)assert(nodes(target).some(x=>x.tagName==='option'&&x.value===String(row.id)));
+    const after=await (await fetch(host+'/api/state')).json();
+    assert.deepEqual(after.applications,before.applications,'neither loading nor preview writes to the ledger');
+  }
 
 }finally{
   server.kill();

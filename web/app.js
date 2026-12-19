@@ -132,9 +132,20 @@ async function refresh(){
   const thisGen=++generation;
   const [next,schema]=await Promise.all([request('/api/state'),resumeSchema||request('/resume-fields.json')]);
   if(thisGen!==generation)return;
+  // Tracking can be opened before the first state response. Keep only the
+  // mounted notice's text fields across that render, not files or previews.
+  const noticeDraft=!resumeSchema&&tab==='tracking'
+    ? ['text','received_at','source_url','company','title','requisition'].map(key=>{
+      const selector='#notice-'+key;
+      return [selector,qs(selector,content)?.value];
+    }) : [];
   resumeSchema=schema;
   state={...emptyState(),...next};
   render();
+  for(const [selector,value] of noticeDraft){
+    const input=qs(selector,content);
+    if(input&&value!==undefined)input.value=value;
+  }
 }
 async function mutate(path,payload,message,after){
   const r=await request(path,payload);
