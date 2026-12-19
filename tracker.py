@@ -860,7 +860,7 @@ def apply_notice(notice, application_or_none):
     precision = dict(out.get('date_precision') or {})
     if new_status in PHASE:
         if new_status != old_status:
-            if old_status == 'assessment' or new_status == 'closed':
+            if old_status == 'assessment' or new_status in ('offer', 'closed'):
                 out['deadline'] = ''
                 precision.pop('deadline', None)
             if new_status in ('offer', 'closed'):
