@@ -97,6 +97,33 @@ class API(unittest.TestCase):
         still_current=next(a for a in self.get('/api/state')['applications'] if a['id']==id)
         self.assertEqual(merged,still_current)
 
+    def test_confirming_estimated_submission_moves_only_selected_export_row(self):
+        from urllib.parse import urlencode
+        key = dict(company='Fictional Review', title='Test Intern', status='interview',
+                   interview_at='2027-01-03 14:00', submitted_at='2026-12-10')
+        def add(req):
+            with self.store.connect(True) as db:
+                return Store._save_application(db, dict(key, requisition=req,
+                    date_precision={'submitted_at':'estimated', 'interview_at':'exact'}))
+        a, b = add('CONFIRM-A'), add('CONFIRM-B')
+        def export(endpoint, **filters):
+            with urlopen(self.url+endpoint+'?'+urlencode(dict(q='Fictional Review', **filters)), timeout=4) as response:
+                return response.read().decode('utf-8-sig').replace('\r\n ', '')
+        self.post('/api/application', dict(id=a['id'], next_action='Fictional notes'))
+        for endpoint in ('/api/export','/api/calendar/filtered'):
+            self.assertIn('CONFIRM-A', export(endpoint, submission_date='unknown'))
+        confirmed = self.post('/api/application', dict(id=a['id'], submitted_at=a['submitted_at'],
+            expected_fields={'submitted_at':a['submitted_at']}))['application']
+        self.assertEqual(confirmed['date_precision'], {'submitted_at':'date', 'interview_at':'exact'})
+        for endpoint in ('/api/export','/api/calendar/filtered'):
+            unknown = export(endpoint, submission_date='unknown')
+            known = export(endpoint, submitted_from='2026-12-10', submitted_to='2026-12-10')
+            self.assertIn('CONFIRM-A', known)
+            self.assertNotIn('CONFIRM-B', known)
+            self.assertNotIn('CONFIRM-A', unknown)
+            self.assertIn('CONFIRM-B', unknown)
+        self.assertEqual(next(x for x in self.get('/api/state')['applications'] if x['id']==b['id']), b)
+
     def test_unknown_submission_date_export_excludes_saved_and_confirmed_dates(self):
         rows=[
             ('Unrecorded','interview','', '2026-12-18 09:00'),

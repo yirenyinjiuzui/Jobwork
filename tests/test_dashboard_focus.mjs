@@ -156,6 +156,24 @@ try {
     [[firstId,'nearest','nearest'],[firstId,'nearest','nearest'],['dashboard-todo-heading','nearest','nearest'],[firstId,'nearest','nearest']],
     'scroll only the clipped targets and outline, preserving already visible and navigation focus');
 
+
+  // The isolated HTTP regression seeds real legacy precision. Inject the
+  // equivalent renderer snapshot here to test the editor's submitted fields.
+  const confirmed = (await request('/api/application', {...basics, requisition:'LEGACY-DATE',
+    status:'closed', submitted_at:'2026-12-10'})).application;
+  await run('refresh()');
+  run(`state.applications.find(x=>x.id===${confirmed.id}).date_precision={submitted_at:'estimated'};goTrack({id:${confirmed.id}})`);
+  const checkbox = byid('app-confirm-submission-date');
+  const editor = byid('editor').querySelector('form');
+  const button = editor.querySelector('[type=submit]');
+  assert.equal(checkbox.type,'checkbox');
+  checkbox.checked=true;
+  editor.handlers.submit({preventDefault(){}});
+  for(let i=0;i<200&&button.disabled;i++)await new Promise(r=>setTimeout(r,10));
+  assert.equal(button.disabled,false);
+  assert.equal(run(`state.applications.find(x=>x.id===${confirmed.id}).date_precision.submitted_at`),'date');
+  assert.equal(document.querySelector('#app-confirm-submission-date'),undefined);
+
 }finally{
   server.kill();
   await exited;
