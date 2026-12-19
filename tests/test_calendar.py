@@ -75,7 +75,7 @@ class CalendarTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 export_application(record,ns)
             self.assertEqual(fresh.calendar_row(other['id'])[0],other)
-            dated=apply('Formal offer. Deadline: 2027-01-05 17:30 HKT.','2026-12-28 09:00')
+            dated=apply('Formal offer. Please accept by 2027-01-05 17:30 HKT.','2026-12-28 09:00')
             self.assertEqual(dated['deadline'],'2027-01-05T17:30+08:00')
             self.assertEqual(dated['date_precision']['deadline'],'exact')
             followup=apply('Formal offer. Updated employment terms attached.','2026-12-29 09:00')

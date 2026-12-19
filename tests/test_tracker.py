@@ -11,6 +11,55 @@ class NoticeTests(unittest.TestCase):
     def parse(self, body, received='2026-11-18T14:08:29+08:00'):
         return parse_notice(PREFIX + body, received, 'https://example.com/recruitment/123456')
 
+    def test_reads_explicit_offer_acceptance_cutoffs(self):
+        for wording, expected, precision in (
+            ('Please accept by 2027-01-05 17:30 HKT.', '2027-01-05T17:30+08:00', 'exact'),
+            ('Kindly accept this offer before 2027-01-05.', '2027-01-05', 'date'),
+            ('Please accept the offer by 2027-01-05T09:30Z.', '2027-01-05T17:30+08:00', 'exact'),
+            ('Start date: 2027-02-01. Please accept by 2027-01-05.', '2027-01-05', 'date'),
+        ):
+            with self.subTest(wording=wording):
+                parsed=self.parse('Formal offer. '+wording)
+                self.assertEqual(parsed['status'],'offer')
+                self.assertEqual(parsed['deadline'],expected)
+                self.assertEqual(parsed['date_precision']['deadline'],precision)
+
+    def test_offer_acceptance_does_not_infer_unrelated_or_ambiguous_cutoffs(self):
+        for wording in (
+            'We will accept by 2027-01-05.',
+            'Please do not accept by 2027-01-05.',
+            'Please accept the calendar invitation by 2027-01-05.',
+            'Please accept by 2027-01-05 10:00 GMT+25:00.',
+            'Please accept by 2027-01-05. Please accept by 2027-01-06.',
+            'Terms attached.\n-----Original Message-----\nFormal offer. Please accept by 2027-01-05.',
+        ):
+            with self.subTest(wording=wording):
+                self.assertEqual(self.parse('Formal offer. '+wording)['deadline'],'')
+        for wording in ('Online assessment. Please accept by 2027-01-05.',
+                        'Interview invitation. Please accept by 2027-01-05.'):
+            with self.subTest(wording=wording):
+                parsed=self.parse(wording)
+                self.assertEqual(parsed['deadline'],'')
+                self.assertEqual(parsed['interview_reply_by'],'')
+
+    def test_offer_subject_supplies_context_but_mime_cutoffs_must_agree(self):
+        for alternative, expected in (
+            ('2027-01-05T09:30Z', '2027-01-05T17:30+08:00'),
+            ('2027-01-06T09:30Z', ''),
+            ('2027-01-05T09:30Z. Please accept by 2027-01-06', ''),
+        ):
+            message=EmailMessage()
+            message['Subject']='Formal offer'
+            message['From']='recruiter@example.invalid'
+            message['To']='fixture@example.invalid'
+            message['Date']='Sun, 20 Dec 2026 14:00:00 +0800'
+            message.set_content('Please accept by 2027-01-05 17:30 HKT.')
+            message.add_alternative('<p>Please accept this offer by '+alternative+'.</p>',subtype='html')
+            notice=parse_eml_notice(parse_eml(message.as_bytes()),company='Fictional Bay',
+                                    title='Software Developer Intern',requisition='HK1')
+            self.assertEqual(notice['deadline'],expected)
+            self.assertEqual(notice['requires_review'],not expected)
+
     def test_interview_original_stale_after_new_confirmation(self):
         old = self.parse('Interview invitation\nDate/Time: 24 Nov 2026 3:00am (GMT+08:00)', '2026-11-17T14:00:00+08:00')
         new = self.parse('Interview was rescheduled.\nDate/Time: 23 Nov 2026 2:00pm-3:00pm (GMT+08:00) Beijing')
