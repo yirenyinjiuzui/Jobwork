@@ -132,20 +132,10 @@ async function refresh(){
   const thisGen=++generation;
   const [next,schema]=await Promise.all([request('/api/state'),resumeSchema||request('/resume-fields.json')]);
   if(thisGen!==generation)return;
-  // Tracking can be opened before the first state response. Keep only the
-  // mounted notice's text fields across that render, not files or previews.
-  const noticeDraft=!resumeSchema&&tab==='tracking'
-    ? ['text','received_at','source_url','company','title','requisition'].map(key=>{
-      const selector='#notice-'+key;
-      return [selector,qs(selector,content)?.value];
-    }) : [];
+  const keepStartupNotice=!resumeSchema&&tab==='tracking';
   resumeSchema=schema;
   state={...emptyState(),...next};
-  render();
-  for(const [selector,value] of noticeDraft){
-    const input=qs(selector,content);
-    if(input&&value!==undefined)input.value=value;
-  }
+  render({keepStartupNotice});
 }
 async function mutate(path,payload,message,after){
   const r=await request(path,payload);
@@ -234,14 +224,26 @@ function goTrack(app){
   setTab('tracking');
   if(app) queueMicrotask(()=>qs('#editor')?.scrollIntoView({block:'start'}));
 }
-function render(){
+function render({keepStartupNotice=false}={}){
   if(tab==='profile'&&profileHasChanges?.())return;
   document.querySelectorAll('[data-tab]').forEach(x=>{
     const selected=x.dataset.tab===tab;
     x.classList.toggle('active',selected);
     if(selected)x.setAttribute('aria-current','page');else x.removeAttribute('aria-current');
   });
-  content.replaceChildren(...({dashboard,discovery,tracking,profile}[tab])().filter(Boolean));
+  const page=({dashboard,discovery,tracking,profile}[tab])().filter(Boolean);
+  const liveGrid=keepStartupNotice&&qs('#tracking-entry-grid',content);
+  if(liveGrid){
+    // Do not detach the notice controls: doing so loses focus/selection
+    // and rebuilding a file input loses its browser-managed FileList.
+    const [heading,grid,...sections]=page;
+    liveGrid.replaceChild(grid.children[0],liveGrid.children[0]);
+    for(const child of [...content.children]){
+      if(child!==liveGrid)content.removeChild(child);
+    }
+    content.insertBefore(heading,liveGrid);
+    content.append(...sections);
+  }else content.replaceChildren(...page);
   content.removeAttribute('aria-busy');
 }
 function statusName(x){return statusLabels[x]||'待核实';}
@@ -857,8 +859,10 @@ function tracking(){
   }
   const editor=card(a.id?'编辑投递记录':'记录一笔投递',editorForm,editorCalendar,a.id?historyDetails(a):null);
   editor.id='editor';
+  const entryGrid=node('div','grid stack',editor,noticeCard(a));
+  entryGrid.id='tracking-entry-grid';
   return [head('工作台 / 03','投递追踪','区分每个岗位的状态，改期和延期留在同一条时间线。',[btn('+ 新增记录',()=>openEditor(null),'primary'),link('导出全部投递 CSV','/api/export','btn')]),
-    node('div','grid stack',editor,noticeCard(a)),
+    entryGrid,
     card('跨岗位通知回顾',recentNoticeHistory()),
     card('全部投递',node('div','inline',searchField,filterField,typeField,sortField,viewPicker,clearFilters),node('div','inline',dateModeField,fromField,toField),dateMessage,paragraph('按关键词、岗位类型和日期统计各状态（含未展开记录），点击状态快速切换。','subtle'),facetGroup,bulkCalendarActions,holder)];
 }

@@ -21,6 +21,12 @@ class Element {
   constructor(tag){this.tagName=tag;this.children=[];this.handlers={};this.attrs={};this.dataset={};this.classList={toggle:()=>{}};this.nodeType=1;this.disabled=false;this.value='';this.files=[];}
   append(...children){this.children.push(...children);}
   replaceChildren(...items){if(this===contentNode&&document.activeElement&&nodes(this).includes(document.activeElement))document.activeElement=document.body;this.children=items;}
+  insertBefore(item,anchor){this.children.splice(this.children.indexOf(anchor),0,item);}
+  replaceChild(item,old){this.removeChild(old,item);}
+  removeChild(old,replacement){
+    if(nodes(contentNode).includes(old)&&nodes(old).includes(document.activeElement))document.activeElement=document.body;
+    this.children.splice(this.children.indexOf(old),1,...(replacement?[replacement]:[]));
+  }
   set textContent(v){this.children=[{nodeType:3,textContent:String(v)}];}
   get textContent(){return this.children.map(c=>c.textContent??'').join('');}
   setAttribute(k,v){this.attrs[k]=v;}
@@ -185,11 +191,10 @@ try {
   const before=await (await fetch(host+'/api/state')).json();
   const readDraft=()=>Object.fromEntries(Object.keys(draft).map(k=>[k,byid('notice-'+k).value]));
   const fillDraft=()=>{for(const [k,v] of Object.entries(draft))byid('notice-'+k).value=v;};
-  for(const early of [true,false]){
+  for(const mode of ['early','late','continue','eml','moved']){
     const calls=[];
-    let release, rendered;
+    let release;
     const gate=new Promise(resolve=>{release=resolve;});
-    const renderDone=new Promise(resolve=>{rendered=resolve;});
     run=init({storage:makeTabStorage(),fetchRequest:async(p,i)=>{
       calls.push([p,i]);
       if(p==='/api/state')await gate;
@@ -197,20 +202,43 @@ try {
     }});
     nav.find(x=>x.dataset.tab==='tracking').handlers.click();
     assert(Object.values(readDraft()).every(v=>v===''));
-    if(early)fillDraft();
-    const originalReplace=contentNode.replaceChildren;
-    contentNode.replaceChildren=function(...items){
-      originalReplace.call(this,...items);
-      contentNode.replaceChildren=originalReplace;
-      rendered();
-    };
+    const textField=byid('notice-text'), fileField=byid('notice-eml');
+    const fileContent='From: fixture@example.invalid\r\nTo: reviewer@example.invalid\r\n'+
+      'Subject: Interview invitation\r\nDate: Sat, 19 Dec 2026 09:00:00 +0800\r\n'+
+      'Content-Type: text/plain; charset=UTF-8\r\n\r\n'+
+      'Interview invitation. Date/Time: 2027-01-07 10:30 HKT.\r\n';
+    const expected={...draft};
+    if(mode!=='late')fillDraft();
+    if(mode==='continue'){
+      textField.value='Interview invitation. Date/Time: 2027-01-07 10:xx';
+      textField.selectionStart=textField.value.length-2;
+      textField.selectionEnd=textField.value.length;
+      textField.focus();
+      expected.text='Interview invitation. Date/Time: 2027-01-07 10:30 HKT.';
+    }
+    if(mode==='eml'){
+      expected.text='Interview invitation. Date/Time: 2027-01-07 09:00 HKT.';
+      textField.value=expected.text;
+      fileField.files=[{name:'synthetic.eml',size:Buffer.byteLength(fileContent),content:fileContent}];
+    }
+    if(mode==='moved'){textField.focus();byid('notice-received_at').focus();}
     release();
-    const timeout=setTimeout(()=>rendered(),5000);
-    await renderDone;
-    clearTimeout(timeout);
+    for(let i=0;i<200&&!run('state.applications.length');i++)await new Promise(r=>setTimeout(r,10));
     assert.equal(run('state.applications.length'),before.applications.length,'startup data rendered');
-    if(!early)fillDraft();
-    assert.deepEqual(readDraft(),draft,`draft typed ${early?'before':'after'} first response`);
+    if(mode==='late')fillDraft();
+    if(mode==='continue'){
+      assert.equal(document.activeElement,textField,'the active editor was not detached');
+      assert.equal(byid('notice-text'),textField);
+      assert.equal(textField.selectionStart,textField.value.length-2);
+      assert.equal(textField.selectionEnd,textField.value.length);
+      textField.value=textField.value.slice(0,textField.selectionStart)+'30 HKT.'+textField.value.slice(textField.selectionEnd);
+    }
+    if(mode==='eml'){
+      assert.equal(byid('notice-eml').files.length,1,'the selected file survives startup');
+      assert.equal(byid('notice-eml'),fileField);
+    }
+    if(mode==='moved')assert.equal(document.activeElement,byid('notice-received_at'));
+    assert.deepEqual(readDraft(),expected,`draft case: ${mode}`);
     assert.equal(calls.filter(([,i])=>i.method==='POST').length,0,'loading never submits');
     const noticeForm=nodes(contentNode).find(f=>f.tagName==='form'&&f.elements.text===byid('notice-text'));
     const submitButton=noticeForm.querySelector('[type=submit]');
@@ -220,7 +248,14 @@ try {
     const posts=calls.filter(([,i])=>i.method==='POST');
     assert.deepEqual(posts.map(([p])=>p),['/api/notice/preview']);
     const sent=JSON.parse(posts[0][1].body);
-    for(const [k,v] of Object.entries(draft))assert.equal(sent[k],v.trim());
+    for(const [k,v] of Object.entries(expected))assert.equal(sent[k],v.trim());
+    if(mode==='eml')assert.equal(Buffer.from(sent.eml_base64,'base64').toString(),fileContent);
+    else assert.equal(sent.eml_base64,undefined);
+    if(mode==='continue')assert.equal(byid('review-interview_at').value,'2027-01-07 10:30');
+    if(mode==='eml'){
+      assert.match(contentNode.textContent,/预约：2027-01-07T10:30\+08:00/);
+      assert.doesNotMatch(contentNode.textContent,/预约：2027-01-07T09:00/);
+    }
     const target=byid('review-target');
     assert.equal(target.value,'','same-name applications need an explicit selection');
     for(const row of rows)assert(nodes(target).some(x=>x.tagName==='option'&&x.value===String(row.id)));
