@@ -47,6 +47,11 @@ _RELATIVE = re.compile(
     r'(?P<n2>\d{1,3})\s*(?P<u2>小[时時]|[个個]?工作[日天]|天|日)\s*(?:内|內|之[内內]))', re.I)
 _DEADLINE = re.compile(r'deadline|due(?:\s+(?:by|on|at))?|no later than|(?:complete|submit|respond|reply|finish)\b[^.\n]{0,80}\b(?:by|before|within)\b|closes?|expires?|cutoff|cut-off|截止|最[晚遲迟]|限期|[内內]完成|延[期至长長]|須於|须于|請於|请于', re.I)
 _OFFER_ACCEPT_BY = re.compile(r'\s*(?:please|kindly)\s+accept(?:\s+(?:this|the|our)\s+offer)?\s+(?:by|before)\s*[:：]?\s*', re.I)
+_OFFER_OR = re.compile(r'\bor\b|或者?', re.I)
+_OFFER_ALTERNATIVE = re.compile(
+    r'\s*(?:\(?\s*(?:HKT|SGT|Z|香港(?:时间|時間)?|北京(?:时间|時間)?|'
+    r'(?:GMT|UTC)(?:\s*[+-]\s*[\d:]+)?|[+-]\d{2}:?\d{2})\s*\)?)?'
+    r'\s*[,，]?\s*(?:\bor\b|或者?)\s*(?P<label>(?:by|before)\s+)?', re.I)
 _EVENT = re.compile(r'interview|面[试試]|date\s*/\s*time|面談|面谈', re.I)
 _APPLICATION_LIMIT = re.compile(r'\bapplications?\s+(?:deadline|clos(?:e[sd]?|ing date))|(?:申请|申請|投递|投遞|报名|報名)(?:的)?截止', re.I)
 _REPLY_LIMIT = re.compile(r'\b(?:reply|respond|response|rsvp|confirm(?:ation)?)\b.{0,55}?\b(?:by|before|within|deadline|due|no later than)\b|\brsvp\s*[:：]|(?:回复|答复|回覆|答覆|确认|確認).{0,12}?(?:截止|期限|限期|最晚|最迟|最遲)', re.I)
@@ -193,7 +198,7 @@ def _timezone_continues(suffix):
         suffix, re.I))
 
 
-def _date_hits(line, received):
+def _date_hits(line, received, *, offer_alternatives=False):
     hits = []
     date_matches = [list(exp.finditer(line)) for exp in _DATES]
     date_starts = sorted({m.start() for matches in date_matches for m in matches})
@@ -245,6 +250,9 @@ def _date_hits(line, received):
             # slicing through the middle of an offset. Limit discovery
             # to the original vicinity of the clock.
             clause = re.split(r'[;；。]|\.\s|\s,\s', remainder, maxsplit=1)[0]
+            if offer_alternatives:
+                # A second choice must not lend its timezone to the first.
+                clause = _OFFER_OR.split(clause, maxsplit=1)[0]
             candidate = clause[:44]
             offset = re.search(r'(?:GMT|UTC)\s*([+-])\s*([\d:]*)', clause, re.I)
             if offset and offset.start() >= 44:
@@ -322,6 +330,17 @@ def _date_candidates(text, status, received, *, offer_accept_only=False):
     by_field = {'deadline': [], 'interview_at': [], 'interview_reply_by': []}
     interview_alternative_priorities = set()
     lines = text.splitlines()
+    if status == 'offer':
+        # Retain a wrapped choice in its acceptance clause, not a new event.
+        joined = []
+        for line in lines:
+            if (joined and _OFFER_ACCEPT_BY.search(joined[-1])
+                    and re.search(r'(?:\bor\b|或者?)(?:\s+(?:by|before))?\s*$', joined[-1], re.I)
+                    and (_CLOCK.match(line) or any(exp.match(line.lstrip()) for exp in _DATES))):
+                joined[-1] += ' ' + line.lstrip()
+            else:
+                joined.append(line)
+        lines = joined
     for i, line in enumerate(lines):
         line = line.strip()
         if not line:
@@ -331,7 +350,8 @@ def _date_candidates(text, status, received, *, offer_accept_only=False):
         context = line if _DEADLINE.search(line) or _EVENT.search(line) or len(prev) > 65 else prev + ' ' + line
         deadline = not offer_accept_only and bool(_DEADLINE.search(context))
         event = bool(_EVENT.search(context)) or (status == 'interview' and bool(re.search(r'(?:new |updated )?(?:date|time|日期|时间|時間)\s*[:：]', context, re.I)))
-        hits = _date_hits(line, received)
+        has_acceptance_cue = status == 'offer' and bool(_OFFER_ACCEPT_BY.search(line))
+        hits = _date_hits(line, received, offer_alternatives=has_acceptance_cue)
         previous_slot = None
         previous_acceptance = None
         for pos, (start, end, value, precision, note) in enumerate(hits):
@@ -346,16 +366,28 @@ def _date_candidates(text, status, received, *, offer_accept_only=False):
             # directly to this date in an explicit Offer, not another clause.
             lead = re.split(r'[。；;!?！？]|\.\s+', prefix)[-1]
             offer_acceptance = status == 'offer' and bool(_OFFER_ACCEPT_BY.fullmatch(lead))
-            if status == 'offer' and previous_acceptance:
-                prev_pos, prev_end, prev_priority = previous_acceptance
-                if pos == prev_pos + 1 and re.fullmatch(r'\s*[,，]?\s*(?:or|或|或者)\s*', line[prev_end:start], re.I):
+            if previous_acceptance:
+                prev_pos, prev_end, prev_priority, prev_value = previous_acceptance
+                if pos == prev_pos + 1 and _OFFER_ALTERNATIVE.fullmatch(line[prev_end:start]):
                     offer_acceptance = True
                     priority = prev_priority
+                    if not value or value != prev_value:
+                        warnings.append(_MULTIPLE_DEADLINES)
             if offer_acceptance:
-                previous_acceptance = (pos, end, priority)
+                previous_acceptance = (pos, end, priority, value)
+                tail = line[end:]
+                alternative = _OFFER_ALTERNATIVE.match(tail)
+                if alternative:
+                    other = tail[alternative.end():]
+                    next_start = hits[pos+1][0] if pos+1 < len(hits) else None
+                    if next_start != end + alternative.end() and (
+                            alternative['label'] or not other.strip(' .') or
+                            _CLOCK.match(other) or re.match(r'\d', other) or
+                            any(exp.match(other) for exp in _DATES)):
+                        # A partial clock, malformed date or unfinished choice
+                        # is not enough evidence for a unique cutoff.
+                        warnings.append(_MULTIPLE_DEADLINES)
             if not value:
-                if previous_acceptance and previous_acceptance[0] == pos and not _OFFER_ACCEPT_BY.fullmatch(lead):
-                    warnings.append(_MULTIPLE_DEADLINES)
                 if (deadline or event or offer_acceptance) and note:
                     warnings.append(note)
                 continue
