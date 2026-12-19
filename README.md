@@ -1,4 +1,39 @@
-# 求职工作台1.0
+# Jobwork · 求职工作台
+
+**A local job application tracker for Hong Kong internships and graduate roles in mainland China.** Keep track of deadlines, review AI suggestions and fill selected fields in Chrome or Edge. You decide what to save and when to submit.
+
+[Download v1.0.2](https://github.com/yirenyinjiuzui/Jobwork/releases/tag/v1.0.2) · [Try the demo](#try-the-demo) · [Engineering notes](#engineering-notes) · [中文使用指南](#中文使用指南)
+
+![Jobwork dashboard showing a sample assessment deadline and an interview. All entries are fictional.](docs/demo/overview.png)
+
+*The Chinese interface shows two upcoming tasks across three fictional applications. Each task can be exported to a calendar.*
+
+## Try the demo
+
+From a fresh copy of the project, run the Python server with a separate demo database. The core app uses the Python standard library.
+
+```sh
+python server.py --data data/demo.sqlite3 --interval 0
+```
+
+1. Choose **载入演示记录** on the dashboard to load fictional records.
+2. Open **投递追踪** to review the assessment and interview. Use **导出日历** to export a calendar event.
+3. In **资料与填表**, try the [sample profile](extension/demo-profile-toolbar-17.json) with the [browser extension](extension/) on the local practice form. Review the proposed fields before applying them.
+
+Keep the local database and exported profiles private. The extension leaves final submission to you.
+
+## Engineering notes
+
+I built Jobwork with Codex using Python, SQLite and JavaScript. Two checks protect the applicant when the underlying data changes.
+
+| What happens? | How Jobwork handles it | Evidence |
+| --- | --- | --- |
+| A user edits a field after previewing an AI suggestion. | The browser compares the current value with the original before applying the edit. A stale suggestion cannot replace the manual change. | [JavaScript](https://github.com/yirenyinjiuzui/Jobwork/blob/1b8e33d7cb1936fc7900aa46b1c9a8cd583bccc1/web/app.js#L1359-L1396) · [UI test](https://github.com/yirenyinjiuzui/Jobwork/blob/1b8e33d7cb1936fc7900aa46b1c9a8cd583bccc1/tests/test_ui.mjs#L531-L569) |
+| Two tabs save the same profile revision. | The first write succeeds. The server returns HTTP 409 for the conflicting write and keeps the saved version. | [Concurrent save test](https://github.com/yirenyinjiuzui/Jobwork/blob/1b8e33d7cb1936fc7900aa46b1c9a8cd583bccc1/tests/test_server.py#L685-L701) |
+
+[Agent review instructions](skills/job-workbench-review/SKILL.md) · [Server](server.py) · [SQLite storage](workbench.py) · [Test suite](tests/)
+
+## 中文使用指南
 
 一个面向香港实习和内地校招的本机工作台。只记录你自己的求职进度：发现岗位、辅助填表、追踪投递，最后把需要你行动的事放到首页。你的简历资料在本机，不会被自动发给招聘方。
 
