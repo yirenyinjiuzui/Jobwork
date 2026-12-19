@@ -202,6 +202,8 @@ def classify_region(location):
         return "mainland"
     return "other"
 
+_ZONED_TIMESTAMP = r"\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d{1,6})?)?(?:Z|[+-](?:[01]\d|2[0-3]):?[0-5]\d)"
+
 def _iso_deadline(value):
     if not isinstance(value, str):
         return ""
@@ -212,14 +214,14 @@ def _iso_deadline(value):
     try:
         if match:
             return date(*(int(part) for part in match.groups())).isoformat()
-        if re.fullmatch(r"\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d{1,6})?)?(?:Z|[+-]\d{2}:?\d{2})", value):
+        if re.fullmatch(_ZONED_TIMESTAMP, value):
             return datetime.fromisoformat(value.replace("Z", "+00:00")).isoformat()
     except ValueError:
         return ""
     return ""
 
 _DEADLINE_LABEL = r"(?:applications?\s+(?:deadline|closes?)|closing\s+date|apply\s+by|报名截止(?:时间|日期)?|申請截止(?:時間|日期)?|申请截止(?:时间|日期)?|投遞截止(?:時間|日期)?|投递截止(?:时间|日期)?|截止(?:时间|日期))"
-_DATE_TOKEN = r"(?:\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2})?(?:Z|[+-]\d{2}:?\d{2})|\d{4}[年/-]\d{1,2}[月/-]\d{1,2}日?)"
+_DATE_TOKEN = rf"(?:{_ZONED_TIMESTAMP}|\d{{4}}[年/-]\d{{1,2}}[月/-]\d{{1,2}}日?(?!日|T|[ \t]+\d{{1,2}}[:：]))"
 _ELIG_LABEL = r"(?:graduation\s+(?:window|date|year)|eligibility|毕业(?:时间|年份|要求)|畢業(?:時間|年份|要求))"
 _START_LABEL = r"(?:start\s+date|availability|到岗(?:日期|时间)|到崗(?:日期|時間)|入職(?:日期|時間)|入职(?:日期|时间))"
 
@@ -235,7 +237,8 @@ def _deadline(row, content, metadata):
         if re.fullmatch(_DEADLINE_LABEL, name, re.I):
             if parsed := _iso_deadline(value):
                 return parsed
-    match = re.search(rf"(?<![A-Za-z]){_DEADLINE_LABEL}[ \t]*(?:is[ \t]+|on[ \t]+|[:：＝][ \t]*)?({_DATE_TOKEN})(?!\d)", content, re.I)
+    # Do not fall back to a date-only prefix when the source supplies a time.
+    match = re.search(rf"(?<![A-Za-z]){_DEADLINE_LABEL}[ \t]*(?:is[ \t]+|on[ \t]+|[:：＝][ \t]*)?({_DATE_TOKEN})(?![0-9A-Za-z:+-])", content, re.I)
     return _iso_deadline(match.group(1)) if match else ""
 
 def _show_locations(*values):
