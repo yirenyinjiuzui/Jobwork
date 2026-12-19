@@ -252,6 +252,11 @@ class Store:
         precision=data.get('date_precision',old.get('date_precision',{}))
         if data.get('_manual'):
             precision=dict(precision)
+            if 'submitted_at' in data:
+                if vals['submitted_at']:
+                    precision['submitted_at']='date' if len(vals['submitted_at'])==10 else 'exact'
+                else:
+                    precision.pop('submitted_at',None)
             for f in ('deadline','interview_at','interview_reply_by'):
                 if f in data and vals[f]!=old.get(f,''):
                     if vals[f]:
