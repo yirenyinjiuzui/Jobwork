@@ -47,7 +47,7 @@ function rememberJobSourceFilter(value){
   }catch{/* Filtering still works if browser storage is blocked. */}
 }
 let state=emptyState(), tab='dashboard', currentEdit=null, companyEdit=null, sourceEdit=null, search='', statusFilter='', applicationTypeFilter='', jobSearch='', jobRoute='', jobLinkFilter=readJobLinkFilter(), openOnly=true, generation=0;
-let resumeSchema;
+let resumeSchema, pendingInitialState;
 let profileHasChanges=null;
 const pages=['dashboard','discovery','tracking','profile'];
 
@@ -128,13 +128,19 @@ async function request(url,body){
   }
   return obj;
 }
-async function refresh(){
+function refresh(){
+  const result=loadState();
+  if(!resumeSchema)pendingInitialState=result;
+  return result;
+}
+async function loadState(){
   const thisGen=++generation;
   const [next,schema]=await Promise.all([request('/api/state'),resumeSchema||request('/resume-fields.json')]);
   if(thisGen!==generation)return;
+  const keepStartupNotice=!resumeSchema&&tab==='tracking';
   resumeSchema=schema;
   state={...emptyState(),...next};
-  render();
+  render({keepStartupNotice});
 }
 async function mutate(path,payload,message,after){
   const r=await request(path,payload);
@@ -223,14 +229,26 @@ function goTrack(app){
   setTab('tracking');
   if(app) queueMicrotask(()=>qs('#editor')?.scrollIntoView({block:'start'}));
 }
-function render(){
+function render({keepStartupNotice=false}={}){
   if(tab==='profile'&&profileHasChanges?.())return;
   document.querySelectorAll('[data-tab]').forEach(x=>{
     const selected=x.dataset.tab===tab;
     x.classList.toggle('active',selected);
     if(selected)x.setAttribute('aria-current','page');else x.removeAttribute('aria-current');
   });
-  content.replaceChildren(...({dashboard,discovery,tracking,profile}[tab])().filter(Boolean));
+  const page=({dashboard,discovery,tracking,profile}[tab])().filter(Boolean);
+  const liveGrid=keepStartupNotice&&qs('#tracking-entry-grid',content);
+  if(liveGrid){
+    // Do not detach the notice controls: doing so loses focus/selection
+    // and rebuilding a file input loses its browser-managed FileList.
+    const [heading,grid,...sections]=page;
+    liveGrid.replaceChild(grid.children[0],liveGrid.children[0]);
+    for(const child of [...content.children]){
+      if(child!==liveGrid)content.removeChild(child);
+    }
+    content.insertBefore(heading,liveGrid);
+    content.append(...sections);
+  }else content.replaceChildren(...page);
   content.removeAttribute('aria-busy');
 }
 function statusName(x){return statusLabels[x]||'待核实';}
@@ -846,8 +864,10 @@ function tracking(){
   }
   const editor=card(a.id?'编辑投递记录':'记录一笔投递',editorForm,editorCalendar,a.id?historyDetails(a):null);
   editor.id='editor';
+  const entryGrid=node('div','grid stack',editor,noticeCard(a));
+  entryGrid.id='tracking-entry-grid';
   return [head('工作台 / 03','投递追踪','区分每个岗位的状态，改期和延期留在同一条时间线。',[btn('+ 新增记录',()=>openEditor(null),'primary'),link('导出全部投递 CSV','/api/export','btn')]),
-    node('div','grid stack',editor,noticeCard(a)),
+    entryGrid,
     card('跨岗位通知回顾',recentNoticeHistory()),
     card('全部投递',node('div','inline',searchField,filterField,typeField,sortField,viewPicker,clearFilters),node('div','inline',dateModeField,fromField,toField),dateMessage,paragraph('按关键词、岗位类型和日期统计各状态（含未展开记录），点击状态快速切换。','subtle'),facetGroup,bulkCalendarActions,holder)];
 }
@@ -1139,6 +1159,17 @@ function noticeCard(app){
       if(!d.text&&!file)throw new Error('请先粘贴通知内容，或选一个 .eml 文件。');
       if(file)d.eml_base64=await readAsBase64(file,2_000_000);
       const preview=await request('/api/notice/preview',d);
+      if(!resumeSchema){
+        // A fast preview can finish before the initial ledger load. Never
+        // offer confirmation (including creating a new record) on empty startup data.
+        while(pendingInitialState&&!resumeSchema){
+          const loading=pendingInitialState;
+          await loading;
+          if(loading===pendingInitialState)break;
+        }
+        if(!content.contains(f))return;
+        if(!resumeSchema)throw new Error('投递列表尚未加载，请加载完成后重新预览。');
+      }
       previewHolder.append(renderPreview(preview));
       previewHolder.querySelector('h3')?.focus({preventScroll:true});previewHolder.scrollIntoView({block:'nearest'});
     },'解析并预览');
