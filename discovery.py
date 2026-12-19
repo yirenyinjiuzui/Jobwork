@@ -202,7 +202,7 @@ def classify_region(location):
         return "mainland"
     return "other"
 
-_ZONED_TIMESTAMP = r"\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d{1,6})?)?(?:Z|[+-]\d{2}:?\d{2})"
+_ZONED_TIMESTAMP = r"\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d{1,6})?)?(?:Z|[+-](?:[01]\d|2[0-3]):?[0-5]\d)"
 
 def _iso_deadline(value):
     if not isinstance(value, str):
@@ -221,7 +221,7 @@ def _iso_deadline(value):
     return ""
 
 _DEADLINE_LABEL = r"(?:applications?\s+(?:deadline|closes?)|closing\s+date|apply\s+by|报名截止(?:时间|日期)?|申請截止(?:時間|日期)?|申请截止(?:时间|日期)?|投遞截止(?:時間|日期)?|投递截止(?:时间|日期)?|截止(?:时间|日期))"
-_DATE_TOKEN = rf"(?:{_ZONED_TIMESTAMP}|\d{{4}}[年/-]\d{{1,2}}[月/-]\d{{1,2}}日?(?!日|T|[ \t]+\d{{1,2}}:))"
+_DATE_TOKEN = rf"(?:{_ZONED_TIMESTAMP}|\d{{4}}[年/-]\d{{1,2}}[月/-]\d{{1,2}}日?(?!日|T|[ \t]+\d{{1,2}}[:：]))"
 _ELIG_LABEL = r"(?:graduation\s+(?:window|date|year)|eligibility|毕业(?:时间|年份|要求)|畢業(?:時間|年份|要求))"
 _START_LABEL = r"(?:start\s+date|availability|到岗(?:日期|时间)|到崗(?:日期|時間)|入職(?:日期|時間)|入职(?:日期|时间))"
 
