@@ -11,6 +11,158 @@ class NoticeTests(unittest.TestCase):
     def parse(self, body, received='2026-11-18T14:08:29+08:00'):
         return parse_notice(PREFIX + body, received, 'https://example.com/recruitment/123456')
 
+    def test_reads_explicit_offer_acceptance_cutoffs(self):
+        for wording, expected, precision in (
+            ('Please accept by 2027-01-05 17:30 HKT.', '2027-01-05T17:30+08:00', 'exact'),
+            ('Kindly accept this offer before 2027-01-05.', '2027-01-05', 'date'),
+            ('Please accept the offer by 2027-01-05T09:30Z.', '2027-01-05T17:30+08:00', 'exact'),
+            ('Start date: 2027-02-01. Please accept by 2027-01-05.', '2027-01-05', 'date'),
+        ):
+            with self.subTest(wording=wording):
+                parsed=self.parse('Formal offer. '+wording)
+                self.assertEqual(parsed['status'],'offer')
+                self.assertEqual(parsed['deadline'],expected)
+                self.assertEqual(parsed['date_precision']['deadline'],precision)
+
+    def test_offer_acceptance_does_not_infer_unrelated_or_ambiguous_cutoffs(self):
+        for wording in (
+            'We will accept by 2027-01-05.',
+            'Please do not accept by 2027-01-05.',
+            'Please accept the calendar invitation by 2027-01-05.',
+            'Please accept by 2027-01-05 10:00 GMT+25:00.',
+            'Please accept by 2027-01-05. Please accept by 2027-01-06.',
+            'Terms attached.\n-----Original Message-----\nFormal offer. Please accept by 2027-01-05.',
+        ):
+            with self.subTest(wording=wording):
+                self.assertEqual(self.parse('Formal offer. '+wording)['deadline'],'')
+        for wording in ('Online assessment. Please accept by 2027-01-05.',
+                        'Interview invitation. Please accept by 2027-01-05.'):
+            with self.subTest(wording=wording):
+                parsed=self.parse(wording)
+                self.assertEqual(parsed['deadline'],'')
+                self.assertEqual(parsed['interview_reply_by'],'')
+
+    def test_offer_subject_supplies_context_but_mime_cutoffs_must_agree(self):
+        for alternative, expected in (
+            ('2027-01-05T09:30Z', '2027-01-05T17:30+08:00'),
+            ('2027-01-06T09:30Z', ''),
+            ('2027-01-05T09:30Z. Please accept by 2027-01-06', ''),
+        ):
+            message=EmailMessage()
+            message['Subject']='Formal offer'
+            message['From']='recruiter@example.invalid'
+            message['To']='fixture@example.invalid'
+            message['Date']='Sun, 20 Dec 2026 14:00:00 +0800'
+            message.set_content('Please accept by 2027-01-05 17:30 HKT.')
+            message.add_alternative('<p>Please accept this offer by '+alternative+'.</p>',subtype='html')
+            notice=parse_eml_notice(parse_eml(message.as_bytes()),company='Fictional Bay',
+                                    title='Software Developer Intern',requisition='HK1')
+            self.assertEqual(notice['deadline'],expected)
+            self.assertEqual(notice['requires_review'],not expected)
+
+    def test_offer_conflicts_require_manual_review_across_paste_and_mail(self):
+        fixtures = (
+            ('Please accept by 2027-01-05 or 2027-01-06.', None, ''),
+            ('Please accept by 2027-01-05 or 2027-01-05.', None, '2027-01-05'),
+            ('Please accept by 2027-01-05.\nDeadline: 2027-01-06.', None, ''),
+            ('Please accept by 2027-01-05.\nDeadline: 2027-01-05.', None, '2027-01-05'),
+            ('Please accept by 2027-01-06.', '<p>Please accept by 2027-01-05.</p><p>Deadline: 2027-01-06.</p>', ''),
+            ('Please accept by 2027-01-05 17:30 HKT.', '<p>Please accept by 2027-01-05T09:30Z.</p><p>Deadline: 2027-01-05 17:30 HKT.</p>', '2027-01-05T17:30+08:00'),
+            ('Please accept by 2027-01-05.\nStart date: 2027-02-01.', None, '2027-01-05'),
+        )
+        for plain, html, expected in fixtures:
+            for entry in ('paste', 'eml') if html is None else ('eml',):
+                with self.subTest(plain=plain, html=html, entry=entry):
+                    kwargs = dict(company='Fictional Bay', title='Software Intern', requisition='HK1')
+                    if entry == 'paste':
+                        notice = parse_notice('Formal offer.\n'+plain, '2026-12-24 09:00', **kwargs)
+                    else:
+                        message = EmailMessage()
+                        message['Subject'] = 'Formal offer'
+                        message.set_content(plain)
+                        if html:
+                            message.add_alternative(html, subtype='html')
+                        notice = parse_eml_notice(parse_eml(message.as_bytes()), '2026-12-24 09:00', **kwargs)
+                    self.assertEqual(notice['deadline'], expected)
+                    self.assertEqual(bool(notice.get('requires_review')), not expected)
+                    self.assertEqual(notice['status'], 'offer' if expected else 'waiting')
+                    if not expected:
+                        self.assertFalse(notice['has_explicit_status'])
+                        applications = [{**kwargs, 'id':'hk'}, {**kwargs, 'requisition':'SZ2', 'id':'sz'}]
+                        self.assertIsNone(match_application(notice, applications)['match_id'])
+                        self.assertTrue(any('手动确认' in w or '人工核对' in w for w in notice['warnings']))
+
+    def test_offer_alternatives_with_clocks_and_wrapped_clauses(self):
+        cases = (
+            ('2027-01-06 17:30 HKT or 2027-01-05 17:30 HKT', ''),
+            ('2027-01-06T09:30Z or 2027-01-05T09:30Z', ''),
+            ('2027-01-05 18:30 HKT or 2027-01-05 17:30 HKT', ''),
+            ('2027-01-05 18:30 HKT or 17:30 HKT', ''),
+            ('2027-01-06 or by 2027-01-05', ''),
+            ('2027-01-06 or\n2027-01-05', ''),
+            ('2027-01-05 18:30 HKT or 2027-02-30', ''),
+            ('2027-01-05 17:30 HKT or by\n2027-01-05T09:30Z', '2027-01-05T17:30+08:00'),
+            ('2027-01-05T09:30Z or 2027-01-05 17:30 HKT', '2027-01-05T17:30+08:00'),
+            ('2027-01-05 17:30 (UTC+08:00) or 2027-01-05T09:30Z', '2027-01-05T17:30+08:00'),
+            ('2027-01-05 17:30 HKT or contact us for help', '2027-01-05T17:30+08:00'),
+        )
+        for wording, expected in cases:
+            for entry in ('paste', 'eml'):
+                with self.subTest(wording=wording, entry=entry):
+                    kwargs = dict(received_at='2026-12-24 09:00', company='Fictional Bay',
+                                  title='Software Intern', requisition='HK1')
+                    body = 'Please accept by ' + wording + '.'
+                    if entry == 'paste':
+                        notice = parse_notice('Formal offer. ' + body, **kwargs)
+                    else:
+                        message = EmailMessage()
+                        message['Subject'] = 'Formal offer'
+                        message.set_content(body)
+                        notice = parse_eml_notice(parse_eml(message.as_bytes()), **kwargs)
+                    self.assertEqual(notice['deadline'], expected)
+                    self.assertEqual(notice['status'], 'offer' if expected else 'waiting')
+                    self.assertEqual(bool(notice.get('requires_review')), not expected)
+                    if not expected:
+                        self.assertIsNone(match_application(notice, [{**kwargs, 'id': 'hk'}])['match_id'])
+
+    def test_offer_alternatives_are_invariant_to_connector_line_wrapping(self):
+        pairs = (
+            ('2027-01-06', '2027-01-05', ''),
+            ('2027-01-06 17:30 HKT', '2027-01-05 17:30 HKT', ''),
+            ('2027-01-06T09:30Z', '2027-01-05T09:30Z', ''),
+            ('2027-01-05 18:30 HKT', '17:30 HKT', ''),
+            ('2027-01-05T09:30Z', '2027-01-05 17:30 HKT', '2027-01-05T17:30+08:00'),
+        )
+        variants = (' or ', '\nor ', '\nor by ', ' or\n', ' or\nby ',
+                    ' or by\n', '\nor\nby\n')
+        kwargs = dict(received_at='2026-12-24 09:00', company='Fictional Bay',
+                      title='Software Intern', requisition='HK1')
+        for first, second, expected in pairs:
+            for separator in variants:
+                body = 'Please accept by ' + first + separator + second + '.'
+                for entry in ('paste', 'eml', 'html-alternative'):
+                    with self.subTest(first=first, second=second, separator=separator, entry=entry):
+                        if entry == 'paste':
+                            notice = parse_notice('Formal offer. ' + body, **kwargs)
+                        else:
+                            message = EmailMessage()
+                            message['Subject'] = 'Formal offer'
+                            if entry == 'eml':
+                                message.set_content(body)
+                            else:
+                                message.set_content('Please review the offer terms.')
+                                message.add_alternative('<p>' + body.replace('\n', '<br>') + '</p>', subtype='html')
+                            notice = parse_eml_notice(parse_eml(message.as_bytes()), **kwargs)
+                        self.assertEqual(notice['deadline'], expected)
+                        self.assertEqual(notice['status'], 'offer' if expected else 'waiting')
+                        self.assertEqual(bool(notice.get('requires_review')), not expected)
+                        if not expected:
+                            self.assertIsNone(match_application(notice, [{**kwargs, 'id':'hk'}])['match_id'])
+
+        for body in ('Please accept by 2027-01-05 17:30 HKT\nor contact us for help.',
+                     'Please accept by 2027-01-05 17:30 HKT.\n\nOr 2027-02-01 is the proposed start date.'):
+            self.assertEqual(parse_notice('Formal offer. ' + body, **kwargs)['deadline'], '2027-01-05T17:30+08:00')
+
     def test_interview_original_stale_after_new_confirmation(self):
         old = self.parse('Interview invitation\nDate/Time: 24 Nov 2026 3:00am (GMT+08:00)', '2026-11-17T14:00:00+08:00')
         new = self.parse('Interview was rescheduled.\nDate/Time: 23 Nov 2026 2:00pm-3:00pm (GMT+08:00) Beijing')
