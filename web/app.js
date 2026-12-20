@@ -616,6 +616,171 @@ function recordSearch(query,includeResume=false){
     return terms.every(term=>fields.some(value=>value.includes(term)));
   };
 }
+// Canonical display label first. Treat all aliases, including user additions, as literals.
+const jobSkillNames=[
+  'Python','Java','JavaScript|JS','TypeScript|TS','C++','C#','Golang','Rust','SQL','MySQL','PostgreSQL','SQLite',
+  'React','Vue|Vue.js','Node.js|NodeJS','FastAPI','Django','Flask','Spring Boot','REST API|RESTful API|REST APIs',
+  'Linux','Git','Docker','Kubernetes|K8s','AWS','Azure','GCP','Redis','Spark','Kafka','CI/CD','GitHub Actions',
+  '自动化测试|automated testing|test automation','单元测试|unit testing|unit tests','Playwright','pytest',
+  'RAG|检索增强生成|retrieval-augmented generation|retrieval augmented generation','LLM|LLMs|大语言模型|大模型|large language model|large language models',
+  'Agent|Agents|智能体','MCP','LangChain','LangGraph','向量数据库|vector database','提示词工程|prompt engineering',
+  '机器学习|machine learning','深度学习|deep learning','NLP|自然语言处理','PyTorch','TensorFlow','Pandas','NumPy',
+  '数据分析|data analysis','数据可视化|data visualization','Excel','Power BI','Tableau','沟通能力|communication skills','团队协作|teamwork',
+];
+function jobSkillScanner(extra){
+  const aliases=new Map();
+  for(const entry of jobSkillNames){
+    const [name,...others]=entry.split('|');
+    for(const word of [name,...others])aliases.set(word.toLowerCase(),name);
+  }
+  for(const word of extra.normalize('NFKC').split(/[,、;\n]/).map(v=>v.trim()).filter(Boolean)){
+    if(!aliases.has(word.toLowerCase()))aliases.set(word.toLowerCase(),word);
+  }
+  const terms=[...aliases.keys()].sort((a,b)=>b.length-a.length).map(v=>v.replace(/[.*+?^$(){}|[\]\\]/g,'\\$&'));
+  const pattern=new RegExp('(?<![a-z0-9_])(?:'+terms.join('|')+')(?![a-z0-9_])','gi');
+  return text=>Array.from(text.normalize('NFKC').matchAll(pattern),m=>aliases.get(m[0].toLowerCase()));
+}
+
+function resumeEvidence(profile,scan){
+  const resume=profile.resume_details||{}, evidence=new Map();
+  let hasResume=false;
+  function index(source,text,experience){
+    if(!text?.trim())return;
+    hasResume=true;
+    for(const part of text.split(/[\n。；;！？!?]|\.(?=\s|$)|[,，](?=\s*(?:未|没有|不会|不熟悉|从未|尚未|计划学习|never|not|no experience))/i)){
+      const quote=part.trim();
+      if(/未使用|未接触|未掌握|(?:没有|无).{0,32}(?:经验|使用|接触)|不熟悉|不会|从未|尚未|计划学习|\b(?:not|never|no experience|without)\b/i.test(quote))continue;
+      const action=experience&&/开发|设计|实现|编写|搭建|负责|构建|部署|维护|优化|训练|评估|完成|测试了|分析了|集成|\b(?:built|developed|implemented|created|designed|wrote|deployed|maintained|optimized|trained|evaluated|tested|integrated|automated|analyzed)\b/i.test(quote);
+      for(const skill of scan(quote)){
+        const prev=evidence.get(skill);
+        if(!prev||action&&prev.status==='mention')evidence.set(skill,{status:action?'evidence':'mention',source,quote});
+      }
+    }
+  }
+  for(const [key,label] of [['projects','项目'],['internships','实习'],['work_experience','工作'],['campus_experience','校园经历']]){
+    (resume[key]||[]).forEach((r,i)=>{
+      const source=label+' · '+(r.name||r.company||r.organization||'第 '+(i+1)+' 条');
+      for(const text of [r.responsibilities,r.description,r.work_content,r.personal_responsibility])index(source,text,true);
+    });
+  }
+  index('项目简介',profile.project_summary,true);
+  for(const key of ['skills','skill_technical','skill_software','skill_language','skill_soft'])index('简历技能栏',resume[key],false);
+  return {evidence,hasResume};
+}
+
+function compareRequirements(jd,profile,extra=''){
+  const scan=jobSkillScanner(extra);
+  const {evidence,hasResume}=resumeEvidence(profile,scan);
+  const requirements=new Map(), unrecognized=[];
+  const optional=/加分|优先|非必[须需]|可选|\b(?:preferred|optional|bonus|a plus|nice[- ]to[- ]have)\b/i;
+  const required=/必[须需备]|硬性|任职要求|岗位要求|最低要求|^要求|\b(?:required|requirements|must|essential|minimum)\b/i;
+  const excluded=/不要求|无需|不需要|\bnot required\b|\bno\b.{0,45}\brequired\b/i;
+  const priority=(line,fallback)=>optional.test(line)?2:required.test(line)?0:fallback;
+  function addClause(line,level){
+    if(excluded.test(line))return;
+    const names=[...new Set(scan(line))];
+    if(!names.length){unrecognized.push(line);return;}
+    // Keep alternatives together so one supported choice doesn't create spurious gaps.
+    const groups=/或|任选|至少一种|\bor\b/i.test(line)
+      ?line.split(/\band\b|以及|并且|且|和/i).map(part=>[...new Set(scan(part))])
+      :names.map(name=>[name]);
+    for(const group of groups){
+      if(!group.length)continue;
+      const skill=group.join(' 或 ');
+      if(requirements.has(skill)&&requirements.get(skill).level<=level)continue;
+      const hits=group.map(name=>evidence.get(name)).filter(Boolean);
+      const best=hits.find(h=>h.status==='evidence')||hits[0]||{status:'missing'};
+      requirements.set(skill,{skill,line,level,...best});
+    }
+  }
+  let section=1;
+  // Imported summaries can flatten section breaks to spaces.
+  for(const raw of jd.split(/[\n。；;•]|\.(?=\s|$)|\s+(?=(?:加分项?|必备技能|必备|岗位要求|任职要求|preferred(?: qualifications)?|required|requirements|nice to have)\s*[:：])/i)){
+    const line=raw.trim();
+    if(!line)continue;
+    if(/^(?:任职要求|岗位要求|要求|加分项?|优先条件|必备技能|岗位职责|职责|preferred qualifications|minimum qualifications|requirements|qualifications|preferred|required|nice[- ]to[- ]have|responsibilities)[:：]?$/i.test(line)){
+      section=priority(line,1);
+      continue;
+    }
+    const clauses=line.split(/[,，]/).map(s=>s.trim()).filter(Boolean);
+    // A list may share a heading, or change priorities mid-sentence.
+    if(clauses.slice(1).some(c=>optional.test(c)||required.test(c)||excluded.test(c))||excluded.test(clauses[0])||/或|\bor\b/i.test(clauses[0])){
+      let level=section;
+      for(const c of clauses){
+        if(!excluded.test(c))level=priority(c,level);
+        addClause(c,level);
+      }
+    }else addClause(line,priority(line,section));
+  }
+  const rank={missing:0,mention:1,evidence:2};
+  const items=[...requirements.values()].sort((a,b)=>a.level-b.level||rank[a.status]-rank[b.status]);
+  return {items,hasResume,unrecognized};
+}
+
+function gapAdvice(item){
+  if(item.status==='mention')return '补项目证据：写明你用 '+item.skill+' 做了什么、如何验证，附真实结果。';
+  if(item.status==='evidence')return '核对个人贡献、熟练度和年限是否符合原文。';
+  const practice={
+    RAG:'做一次带引用的文档问答，记录命中和失败样例。',
+    Python:'写一个岗位要求解析脚本，用正常、缺失和冲突输入验证。',
+    SQL:'用模拟投递表做连接与分组统计，核对重复记录。',
+    Docker:'容器化一个小服务，验证从空环境启动与访问。',
+    Agent:'实现一次工具调用，测试失败重试和停止条件。',
+  };
+  return '先核对是否做过，有则补经历。否则'+(Object.hasOwn(practice,item.skill)?practice[item.skill]:'围绕「'+item.skill+'」做一个符合岗位要求的练习，留下可复现的结果。');
+}
+
+function jobGapPanel(job){
+  const panel=details('岗位能力差距分析');
+  const body=node('div','job-gap');
+  panel.append(body);
+  let ready=false;
+  panel.addEventListener('toggle',()=>{
+    if(!panel.open||ready)return;
+    ready=true;
+    const key='job-gap-'+job.id;
+    const jd=field(key,'jd','岗位要求原文',{kind:'textarea',maxLength:16000,value:[job.description,job.eligibility,job.start].filter(Boolean).join('\n'),
+      placeholder:'粘贴职位描述中的必备条件和加分项',
+      hint:'摘要可能不全，可替换为完整 JD。仅本页临时分析，切换页面或筛选会重置，不改岗位或简历。'});
+    const extra=field(key,'extra','补充识别词（可选）',{placeholder:'如 Kotlin、Figma，需出现在上方原文'});
+    const output=node('div','gap-result');
+    output.setAttribute('aria-live','polite');
+    const profile=state.profile||{};
+    function analyze(){
+      const text=qs('textarea',jd).value;
+      const {items,hasResume,unrecognized}=compareRequirements(text,profile,qs('input',extra).value);
+      output.replaceChildren();
+      if(!items.length)output.append(empty(text.trim()?'未识别出技能。可补充原文中的关键词，资格与到岗条件请单独核对。':'请先粘贴岗位要求。'));
+      if(!hasResume){
+        output.append(paragraph('未找到已保存的项目、经历或技能，暂不判断缺口。先到「资料与填表」导入或补充简历并保存。','meta'),btn('填写简历资料',()=>setTab('profile'),'small'));
+      }
+      if(!items.length||!hasResume)return;
+      const gaps=items.filter(i=>i.status!=='evidence');
+      const next=gaps[0];
+      output.append(node('div','gap-next',node('strong','',next?'优先补 · '+next.skill:'先核对项目证据'),
+        paragraph(next?gapAdvice(next):'各识别词都有相关经历，请逐条核对岗位要求。','meta')),
+        shortMeta('相关经历 '+(items.length-gaps.length)+' 项','待补 '+gaps.length+' 项','必备优先于一般要求和加分项，同级先看未找到的词'));
+      output.append(node('ol','gap-list',items.map(i=>node('li','',
+        node('strong','',i.skill),' ',badge(['必备','一般','加分'][i.level]),' ',
+        badge({missing:'未见证据',mention:'仅提及',evidence:'有相关经历'}[i.status],{missing:'deadline',mention:'offer',evidence:'active'}[i.status]),
+        paragraph('岗位原文 · '+i.line,'meta'),
+        i.quote?paragraph((i.status==='evidence'?'证据线索 · ':'提及位置 · ')+i.source+' · '+i.quote):null,
+        paragraph(gapAdvice(i),'meta')))));
+      if(unrecognized.length)output.append(details('未识别技能的原文 · '+unrecognized.length+' 段',unrecognized.map(line=>paragraph(line,'meta'))));
+    }
+    const review=[job.eligibility,job.start].filter(Boolean).join(' · ');
+    const personal=[profile.degree,profile.graduation&&'毕业 '+profile.graduation,profile.available_from&&'到岗 '+profile.available_from].filter(Boolean).join(' · ');
+    body.append(jd,extra,btn('重新分析',analyze,'small'),
+      paragraph('只读对照本页已保存的简历。按原词和常见别名找线索，未写不等于不会。学历、工签、到岗和年限请人工核实。','meta'));
+    if(review)body.append(paragraph('岗位资格与到岗 · '+review,'meta'),
+      paragraph('简历学历、毕业与可到岗时间 · '+(personal||'未填写'),'meta'));
+    body.append(output);
+    for(const input of [qs('textarea',jd),qs('input',extra)])input.addEventListener('input',()=>output.replaceChildren(paragraph('要求已更改，点击「重新分析」更新结果。','meta')));
+    analyze();
+  });
+  return panel;
+}
+
 function resetJobLimits(){jobLimit=jobPageSize;jobReviewLimit=jobPageSize;}
 function sortJobs(rows){
   if(jobSort!=='deadline-asc')return rows;
@@ -661,7 +826,8 @@ function renderJobs(target,summary,reveal=null){
     j.source_verification?.close_token?btn('核对原页后确认关闭',()=>{if(window.confirm('请先打开职位详情，确认原页明确说明此岗位已关闭。接口空列表、超时或页面打不开不算关闭证据。确认关闭「'+j.title+'」？'))return mutate('/api/job/confirm-closed',{id:j.id,token:j.source_verification.close_token,reviewed:true,evidence_url:j.url,reason:'用户核对原职位页明确显示岗位已关闭'},'已按人工核实证据关闭岗位；投递记录未改。');},'small'):null,
     j.identity_review?paragraph(j.identity_review,'meta'):null,
     j.location_review?node('div','',badge(j.location_review.requires_review?'地点待复核':j.location_review.hk_onsite?'正文支持香港实习':'地点信息'),paragraph(j.location_review.reason,'meta'),details('地点证据与来源',list(j.location_review.evidence.map(e=>row(paragraph(e.source+'：'+e.quote,'meta')))))):null,
-    j.eligibility?shortMeta('毕业要求：'+j.eligibility):null,j.start?shortMeta('到岗条件：'+j.start):null,j.description?details('查看摘要',paragraph(j.description.slice(0,600),'meta')):null],link('职位详情',j.url,'btn small'),app?btn('查看投递记录',()=>{goTrack(app);qs('#app-company')?.focus({preventScroll:true});},'small'):btn('存到投递台账',async()=>{
+    j.eligibility?shortMeta('毕业要求：'+j.eligibility):null,j.start?shortMeta('到岗条件：'+j.start):null,j.description?details('查看摘要',paragraph(j.description.slice(0,600),'meta')):null,
+    jobGapPanel(j)],link('职位详情',j.url,'btn small'),app?btn('查看投递记录',()=>{goTrack(app);qs('#app-company')?.focus({preventScroll:true});},'small'):btn('存到投递台账',async()=>{
       await mutate('/api/job/save',{id:j.id},'已存入投递台账。');
       if(tab==='discovery'&&jobLinkFilter==='unlinked')qs('#job-filter-linked')?.focus({preventScroll:true});
     },'small'));
