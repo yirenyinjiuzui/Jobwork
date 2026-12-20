@@ -460,6 +460,39 @@ class Store:
         stored=db.execute('SELECT value FROM settings WHERE key=?',('source_check:'+str(src['id']),)).fetchone()
         return row if row and stored and stored[0]==token else None
 
+    @staticmethod
+    def _notify_earlier_saved_deadline(db, previous, item):
+        old, new = previous['deadline'], item['deadline']
+        if not previous['active'] or not item['active'] or old == new or (len(old)==10)!=(len(new)==10):
+            return
+        old_at, new_at = at(old), at(new)
+        if not old_at or not new_at or new_at >= old_at:
+            return
+        saved = db.execute("""SELECT a.deadline FROM settings s JOIN applications a ON a.id=s.value
+                              WHERE s.key=? AND a.status='saved'""",
+                           ('job_application:'+item['source_id'],)).fetchone()
+        if not saved or (len(saved['deadline'])==10)!=(len(new)==10):
+            return
+        saved_at = at(saved['deadline'])
+        if not saved_at or new_at >= saved_at:
+            return
+
+        def display(value, parsed):
+            if len(value)==10:
+                return value
+            try:
+                local = parsed.astimezone(HK).replace(tzinfo=None)
+            except OverflowError:
+                return value
+            precision = 'auto' if local.second or local.microsecond else 'minutes'
+            return local.isoformat(sep=' ', timespec=precision)+' HKT'
+
+        title = f'岗位截止提前 · {item["company"]}'
+        role = item['title'] + (f' · {item["requisition"]}' if item.get('requisition') else '')
+        body = f'{role} · {display(old, old_at)} → {display(new, new_at)}。请核对台账，未改动原记录。'
+        db.execute('INSERT INTO notifications(title,body,url,created_at) VALUES (?,?,?,?)',
+                   (title,body,safe_url(item.get('url')),now()))
+
     def check_sources(self, id=None, *, include_demo=True, expected_instance=None):
         from discovery import fetch_jobs, detect_changes, DiscoveryError
         with self.connect() as db:
@@ -539,7 +572,10 @@ class Store:
                                 returned=[j['source_id'] for j in jobs])
                     db.execute('INSERT INTO settings(key,value) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value',
                         ('source_review:'+str(src['id']),json.dumps(info,ensure_ascii=False)))
+                previous_by_id={item['source_id']:item for item in old} if not changes['baseline'] else {}
                 for item in changes['jobs']:
+                    if previous := previous_by_id.get(item['source_id']):
+                        self._notify_earlier_saved_deadline(db,previous,item)
                     self.put_job(db,item,src['id'])
                 for kind,label in (('new','新岗位'),('reopened','岗位重新开放')):
                     for item in changes[kind]:
