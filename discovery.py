@@ -221,7 +221,10 @@ def _iso_deadline(value):
     return ""
 
 _DEADLINE_LABEL = r"(?:applications?\s+(?:deadline|closes?)|closing\s+date|apply\s+by|报名截止(?:时间|日期)?|申請截止(?:時間|日期)?|申请截止(?:时间|日期)?|投遞截止(?:時間|日期)?|投递截止(?:时间|日期)?|截止(?:时间|日期))"
-_DATE_TOKEN = rf"(?:{_ZONED_TIMESTAMP}|\d{{4}}[年/-]\d{{1,2}}[月/-]\d{{1,2}}日?(?!日|T|[ \t]+\d{{1,2}}[:：]))"
+# A source can put a clock on the next line, including via HTML <br>.
+# Match a complete zoned timestamp first; don't promote an unusable clock to a date.
+_BODY_ZONED_TIMESTAMP = _ZONED_TIMESTAMP.replace("[T ]", r"(?:[T ]|[ \t]*\n[ \t]*)")
+_DATE_TOKEN = rf"(?:{_BODY_ZONED_TIMESTAMP}|\d{{4}}[年/-]\d{{1,2}}[月/-]\d{{1,2}}日?(?!日|T|\s+\d{{1,2}}[:：]))"
 _ELIG_LABEL = r"(?:graduation\s+(?:window|date|year)|eligibility|毕业(?:时间|年份|要求)|畢業(?:時間|年份|要求))"
 _START_LABEL = r"(?:start\s+date|availability|到岗(?:日期|时间)|到崗(?:日期|時間)|入職(?:日期|時間)|入职(?:日期|时间))"
 
@@ -239,7 +242,7 @@ def _deadline(row, content, metadata):
                 return parsed
     # Do not fall back to a date-only prefix when the source supplies a time.
     match = re.search(rf"(?<![A-Za-z]){_DEADLINE_LABEL}[ \t]*(?:is[ \t]+|on[ \t]+|[:：＝][ \t]*)?({_DATE_TOKEN})(?![0-9A-Za-z:+-])", content, re.I)
-    return _iso_deadline(match.group(1)) if match else ""
+    return _iso_deadline(re.sub(r"[ \t]*\n[ \t]*", " ", match.group(1))) if match else ""
 
 def _show_locations(*values):
     names = {}
