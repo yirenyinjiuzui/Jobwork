@@ -14,6 +14,75 @@ class VerificationTests(unittest.TestCase):
  def check(self,rows):
   with patch('discovery.fetch_jobs',return_value=rows):return self.s.check_sources(self.src['id'])[0]
  def jobs(self):return self.s.state()['jobs']
+ def test_saved_active_job_earlier_deadline_notifies_once_without_editing_ledger(self):
+  for old,equal,earlier,shown in (
+   ('2027-02-12T20:00+08:00','2027-02-12T12:00+00:00','2027-02-10T11:00+00:00','2027-02-10 19:00 HKT'),
+   ('2027-02-12','2027-02-12','2027-02-10','2027-02-10'),
+  ):
+   with self.subTest(earlier=earlier):
+    self.s=Store(Path(self.tmp.name)/('timed.sqlite3' if 'T' in old else 'day.sqlite3'))
+    self.src=self.s.save_source(dict(provider='greenhouse',board='fictionalsource',company='Fictional Source'))
+    a={**self.a,'deadline':old}
+    b={**self.b,'deadline':old}
+    self.assertTrue(self.check([a,b])['baseline'])
+    jobs0={j['requisition']:j for j in self.jobs()}
+    app=self.s.save_job_as_application(jobs0['A-1']['id'])
+    other=self.s.save_job_as_application(jobs0['B-2']['id'])
+    self.check([{**a,'deadline':equal},b])
+    self.assertEqual(self.s.state()['notifications'],[])
+    change=self.check([{**a,'deadline':earlier},b])
+    self.assertEqual((change['new'],change['reopened'],change['closed']),(0,0,0))
+    notes=self.s.state()['notifications']
+    self.assertEqual(len(notes),1)
+    self.assertIn('截止提前',notes[0]['title'])
+    self.assertIn('A-1',notes[0]['body'])
+    self.assertIn(shown,notes[0]['body'])
+    self.assertEqual(notes[0]['url'],a['url'])
+    self.s=Store(self.s.file)
+    self.check([{**a,'deadline':earlier},b]);self.check([b]);self.check([{**a,'deadline':earlier},b])
+    self.assertEqual(self.s.state()['notifications'],notes)
+    self.assertCountEqual(self.s.applications(),[app,other])
+    jobs={j['requisition']:j for j in self.jobs()}
+    self.assertEqual([(jobs[k]['id'],jobs[k]['active']) for k in jobs0],
+                     [(jobs0[k]['id'],jobs0[k]['active']) for k in jobs0])
+    self.assertEqual((jobs['A-1']['deadline'],jobs['B-2']['deadline']),(earlier,old))
+
+ def test_deadline_review_ignores_unlinked_advanced_missing_and_mixed_precision(self):
+  old='2027-02-12'
+  a={**self.a,'deadline':old}
+  b={**self.b,'deadline':old}
+  self.check([a,b])
+  jobs={j['requisition']:j for j in self.jobs()}
+  app=self.s.save_job_as_application(jobs['A-1']['id'])
+  self.check([{**a,'deadline':'2027-02-10T14:00+08:00'},{**b,'deadline':'2027-02-10'}])
+  self.check([{**a,'deadline':''},b])
+  self.check([{**a,'deadline':'2027-02-10'},b])
+  self.assertEqual(self.s.state()['notifications'],[])
+  self.assertEqual(self.s.applications(),[app])
+  self.s.save_application({**app,'status':'submitted'})
+  self.check([{**a,'deadline':'2027-02-09'},b])
+  self.assertEqual(self.s.state()['notifications'],[])
+
+ def test_an_earlier_ledger_deadline_and_a_reopened_role_do_not_send_deadline_alerts(self):
+  a={**self.a,'deadline':'2027-02-12'}
+  self.check([a])
+  job=self.jobs()[0]
+  app=self.s.save_job_as_application(job['id'])
+  app=self.s.save_application({**app,'deadline':'2027-02-08'})
+  a={**a,'deadline':'2027-02-10'}
+  self.check([a])
+  self.assertEqual(self.s.state()['notifications'],[])
+  # Even when the ledger is later again, a confirmed reopening sends only
+  # the existing reopening notification (not two notifications).
+  app=self.s.save_application({**app,'deadline':'2027-02-12'})
+  self.check([])
+  job=self.jobs()[0]
+  self.s.confirm_job_closed(dict(id=job['id'],token=job['source_verification']['close_token'],
+     reviewed=True,evidence_url=job['url'],reason='Synthetic closed page'))
+  self.assertEqual(self.check([{**a,'deadline':'2027-02-09'}])['reopened'],1)
+  self.assertEqual([n['title'] for n in self.s.state()['notifications']],['岗位重新开放 · Fictional Source'])
+  self.assertEqual(self.s.applications(),[app])
+
  def test_pause_persists_without_losing_baseline_or_creating_reminders(self):
   self.check([self.a])
   original=self.jobs()[0]; app=self.s.save_job_as_application(original['id'])
