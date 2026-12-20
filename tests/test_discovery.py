@@ -409,6 +409,27 @@ class DiscoveryTests(unittest.TestCase):
         )]})
         self.assertEqual(job["deadline"], "2027-01-03")
 
+    def test_wrapped_deadline_clock_cannot_be_mistaken_for_a_date_only(self):
+        cases = (
+            ("<p>Application deadline: 2027-01-02<br>18:30</p>", ""),
+            ("<p>申请截止：2027年1月2日<br/>18：30</p>", ""),
+            ("Application deadline: 2027-01-02\n18:30+08:60", ""),
+            ("Application deadline: 2027-01-02\n  18:30", ""),
+            ("<p>Application deadline: 2027-01-02<br>18:30+08:00</p>", "2027-01-02T18:30:00+08:00"),
+            ("Application deadline: 2027-01-02\n18:30:22.125Z", "2027-01-02T18:30:22.125000+00:00"),
+            ("Application deadline: 2027-01-02\nTraining: 18:30", "2027-01-02"),
+            ("<p>申请截止：2027年1月2日</p><p>以官网为准</p>", "2027-01-02"),
+        )
+        for body, expected in cases:
+            with self.subTest(body=body):
+                job, = d.fetch_jobs(GH, transport=lambda *_: {"jobs": [gh_row(content=body)]})
+                self.assertEqual(job["deadline"], expected)
+
+        job, = d.fetch_jobs(GH, transport=lambda *_: {"jobs": [gh_row(
+            deadline="2027-01-03", content="Application deadline: 2027-01-02\n18:30Z"
+        )]})
+        self.assertEqual(job["deadline"], "2027-01-03")
+
     def test_invalid_or_non_explicit_dates_not_inferred(self):
         job, = d.fetch_jobs(GH, transport=lambda *_: {"jobs": [
             gh_row(content="Training starts 2026-02-25. Apply by Friday.", deadline="2026-02-30")]})
