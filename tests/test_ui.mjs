@@ -190,6 +190,58 @@ async function main(){
 
   await click('载入演示记录');assert(text().includes('预留 60 分钟完成网测'));
   run("setTab('discovery')");assert(text().includes('目标公司'));
+  // A keyword in a skill list, project name or contact field isn't evidence of work.
+  const compare=(jd,profile,extra='')=>run('compareRequirements('+[jd,profile,extra].map(v=>JSON.stringify(v)).join(',')+')');
+  const sample={email:'java@example.org',resume_details:{
+    projects:[{name:'Blue Inbox',responsibilities:'使用 Python 编写解析器。未使用过 Docker。'},
+      {name:'Java',description:'Built a retrieval-augmented generation service.'}],
+    internships:[{company:'Example Lab',description:'实现了 SQL 查询。'}],skills:'Docker, JavaScript',
+  }};
+  const report=compare('Required: Ｐｙｔｈｏｎ, Java, Docker, SQL.\nPreferred: RAG, Kubernetes.\n加分项：Python',sample);
+  assert.deepEqual(Array.from(report.items,i=>[i.skill,i.level,i.status]),[
+    ['Java',0,'missing'],['Docker',0,'mention'],['Python',0,'evidence'],['SQL',0,'evidence'],
+    ['Kubernetes',2,'missing'],['RAG',2,'evidence']]);
+  assert.match(report.items[2].source,/Blue Inbox/);
+  assert.match(report.items[2].quote,/编写解析器/);
+  assert.match(report.items[3].source,/Example Lab/);
+  assert(!JSON.stringify(report).includes('example.org'));
+  assert.equal(compare('Java、SQL、RAG',{project_summary:'Built a JavaScript MySQL storage engine.'}).items.every(i=>i.status==='missing'),true);
+  assert.equal(compare('Python',{project_summary:'I have not used Python.'}).items[0].status,'missing');
+  assert.equal(compare('Python',{project_summary:'Python'}).items[0].status,'mention');
+  assert.equal(compare('Python',{project_summary:'用 Python 实现了爬虫。'}).items[0].status,'evidence');
+  assert.equal(compare('Must know Kotlin',{},'Kotlin, Scala').items.length,1);
+  assert.equal(compare('Must know Kotlin',{},'Kotlin').items[0].skill,'Kotlin');
+  assert.equal(compare('Python or Java required',sample).items.length,1);
+  assert.equal(compare('Python or Java required',sample).items[0].status,'evidence');
+  assert.deepEqual(Array.from(compare('Python or Java and SQL',sample).items,i=>i.skill),['Python 或 Java','SQL']);
+  assert.deepEqual(Array.from(compare('必须掌握 SQL，熟悉 Docker 优先',sample).items,i=>[i.skill,i.level]),[['SQL',0],['Docker',2]]);
+  assert.deepEqual(Array.from(compare('SQL required, Docker preferred, Java not required',sample).items,i=>i.skill),['SQL','Docker']);
+  assert.equal(compare('C++',{},'C++').items[0].skill,'C++');
+  assert.equal(compare('Figma (UI)',{},'Figma (UI)').items[0].skill,'Figma (UI)');
+  assert.equal(compare('SQL\n会写报告',sample).unrecognized[0],'会写报告');
+  assert.equal(compare('不要求 Docker 经验',sample).items.length,0);
+  assert.equal(compare('要求：\nPython\n加分项：\nSQL',sample).items[1].level,2);
+  assert.equal(compare('仅限在校生',sample).items.length,0);
+  assert.equal(compare('',sample).items.length,0);
+  assert.equal(compare('Python',{}).hasResume,false);
+  assert.deepEqual(Array.from(compare('必备：Python 或 Java，SQL 加分项：Docker',sample).items,i=>i.level),[0,0,2]);
+  assert.equal(compare('Python',{project_summary:'没有 Python 开发经验'}).items[0].status,'missing');
+  const panel=run('jobGapPanel({id:99,description:"必须掌握 Python、SQL、Docker。加分项：RAG"})');
+  const original=run('state.profile');
+  run('state.profile='+JSON.stringify(sample));
+  panel.open=true;
+  panel.handlers.toggle();
+  assert.match(panel.textContent,/优先补 · Docker/);
+  assert.match(panel.textContent,/证据线索 · 项目 · Blue Inbox/);
+  const jdInput=panel.querySelector('textarea');
+  jdInput.value='Required: Kotlin';
+  jdInput.handlers.input();
+  assert(!panel.textContent.includes('Blue Inbox'));
+  panel.querySelector('input').value='Kotlin';
+  await panel.querySelector('button').handlers.click();
+  assert.match(panel.textContent,/优先补 · Kotlin/);
+  assert.equal(run('JSON.stringify(state.profile)'),JSON.stringify(sample));
+  run('state.profile='+JSON.stringify(original));
   assert(byid('source-provider').children.some(x=>x.value==='smartrecruiters'));
   const skippedOnly=run("checkMessage({results:[{id:1,skipped:true,reason:'旧请求'}]})");
   assert.match(skippedOnly,/1 个来源已跳过/);
