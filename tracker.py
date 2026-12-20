@@ -325,22 +325,41 @@ def _interview_date_field(before, after, fallback):
     return None if fallback == 'deadline' else fallback
 
 
+def _offer_choice_lines(text, received):
+    """Fold hard wraps around an Offer choice, not across separate sentences."""
+    def possible_value(rest):
+        return (not rest or bool(re.match(r'\d', rest) or _CLOCK.match(rest))
+                or any(exp.match(rest) for exp in _DATES))
+
+    joined = []
+    for raw in text.splitlines():
+        line = raw.lstrip()
+        prior = joined[-1] if joined else ''
+        if not line or not _OFFER_ACCEPT_BY.search(prior):
+            joined.append(raw)
+            continue
+        if re.search(r'(?:\bor\b|或者?)(?:\s+(?:by|before))?\s*$', prior, re.I):
+            choice = re.sub(r'^(?:by|before)(?:\s+|$)', '', line, count=1, flags=re.I)
+            if possible_value(choice):
+                joined[-1] += ' ' + line
+                continue
+        leading = re.match(r'^(?:\bor\b|或者?)\s*(?:(?:by|before)(?:\s+|$))?', line, re.I)
+        if leading and possible_value(line[leading.end():]):
+            hits = _date_hits(prior, received, offer_alternatives=True)
+            # Verify that the preceding line ends in the date or its time zone.
+            # This avoids borrowing a later paragraph or a separate statement.
+            if hits and _OFFER_ALTERNATIVE.fullmatch(prior[hits[-1][1]:] + ' or'):
+                joined[-1] += ' ' + line
+                continue
+        joined.append(raw)
+    return joined
+
+
 def _date_candidates(text, status, received, *, offer_accept_only=False):
     warnings = []
     by_field = {'deadline': [], 'interview_at': [], 'interview_reply_by': []}
     interview_alternative_priorities = set()
-    lines = text.splitlines()
-    if status == 'offer':
-        # Retain a wrapped choice in its acceptance clause, not a new event.
-        joined = []
-        for line in lines:
-            if (joined and _OFFER_ACCEPT_BY.search(joined[-1])
-                    and re.search(r'(?:\bor\b|或者?)(?:\s+(?:by|before))?\s*$', joined[-1], re.I)
-                    and (_CLOCK.match(line) or any(exp.match(line.lstrip()) for exp in _DATES))):
-                joined[-1] += ' ' + line.lstrip()
-            else:
-                joined.append(line)
-        lines = joined
+    lines = _offer_choice_lines(text, received) if status == 'offer' else text.splitlines()
     for i, line in enumerate(lines):
         line = line.strip()
         if not line:
