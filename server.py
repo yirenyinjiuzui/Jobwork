@@ -322,7 +322,7 @@ class Handler(BaseHTTPRequestHandler):
         if path=='/api/job/save':
             return {'application':store.save_job_as_application(d['id'])}
         if path=='/api/notifications/read':
-            store.mark_read(d.get('id'))
+            store.mark_read(d.get('id'),through_id=d.get('through_id'))
             return {}
         if path=='/api/profile/import-preview':
             from resume_import import preview_resume

@@ -641,12 +641,18 @@ class Store:
             db.execute("INSERT INTO settings(key,value) VALUES ('profile_revision',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",(str(revision+1),))
         return {'profile':profile,'profile_revision':revision+1}
 
-    def mark_read(self,id=None):
+    def mark_read(self,id=None,*,through_id=None):
+        if (id is None)==(through_id is None):
+            raise ValueError('请刷新工作台，再选择要标为已读的提醒。')
+        target=id if through_id is None else through_id
+        if type(target) is not int or not 0<target<=2**53-1:
+            raise ValueError('提醒编号无效，请刷新后再试。')
         with self.connect(True) as db:
-            if id is None:
-                db.execute('UPDATE notifications SET read=1')
+            if through_id is not None:
+                # The rendered dashboard snapshot must not consume later checks.
+                db.execute('UPDATE notifications SET read=1 WHERE read=0 AND id<=?',(target,))
             else:
-                db.execute('UPDATE notifications SET read=1 WHERE id=?',(int(id),))
+                db.execute('UPDATE notifications SET read=1 WHERE id=?',(target,))
 
     @staticmethod
     def _calendar_application(db, app):
