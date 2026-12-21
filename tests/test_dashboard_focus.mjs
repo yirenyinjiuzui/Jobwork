@@ -316,6 +316,42 @@ try {
     }
   }
 
+  // Seed a busy dashboard via real HTTP; do not promote personal reminders over hard dates.
+  run=init({storage:makeTabStorage()});
+  const busyRequest=(path,data)=>run(`request('${path}',${JSON.stringify(data)})`);
+  const busyBasics={company:'Fictional Busy Dashboard',title:'Same Name Intern'};
+  for(let i=1;i<=16;i++)await busyRequest('/api/application',{...busyBasics,requisition:'FUTURE-'+i,status:'assessment',deadline:'2099-01-01 08:00'});
+  const late=(await busyRequest('/api/application',{...busyBasics,requisition:'LATE',status:'waiting',follow_up_on:'2020-01-01'})).application;
+  const today=(await busyRequest('/api/application',{...busyBasics,requisition:'TODAY',status:'submitted',follow_up_on:new Intl.DateTimeFormat('sv-SE',{timeZone:'Asia/Hong_Kong'}).format(new Date())})).application;
+  const future=(await busyRequest('/api/application',{...busyBasics,requisition:'FUTURE-FOLLOW',status:'waiting',follow_up_on:'2099-01-01'})).application;
+  const closed=(await busyRequest('/api/application',{...busyBasics,requisition:'CLOSED',status:'closed',follow_up_on:'2020-01-01'})).application;
+  await run('refresh()');
+  const snapshot=await busyRequest('/api/state');
+  assert(snapshot.today.length>=18);
+  assert.deepEqual(snapshot.today.slice(-2).map(a=>a.id),[late.id,today.id]);
+  const busyOverflow=byid('dashboard-more-todos');
+  assert.equal(busyOverflow.open,false);
+  assert.match(busyOverflow.querySelector('summary').textContent,/其余 \d+ 条待办/);
+  assert(nodes(busyOverflow).includes(byid('dashboard-todo-open-'+today.id)));
+  assert.equal(document.querySelector('#dashboard-todo-open-'+future.id),undefined);
+  assert.equal(document.querySelector('#dashboard-todo-open-'+closed.id),undefined);
+  const overdueButton=byid('dashboard-todo-open-'+late.id);
+  const shortcut=byid('dashboard-hidden-followups');
+  assert.equal(shortcut.textContent,'查看其余 2 条跟进提醒');
+  const listBefore=nodes(contentNode).filter(n=>n.dataset?.dashboardTodo&&n.id.startsWith('dashboard-todo-open-')).map(n=>n.id);
+  await shortcut.handlers.click();
+  assert.equal(busyOverflow.open,true);
+  assert.equal(document.activeElement,overdueButton);
+  assert.deepEqual(nodes(contentNode).filter(n=>n.dataset?.dashboardTodo&&n.id.startsWith('dashboard-todo-open-')).map(n=>n.id),listBefore);
+  assert.deepEqual(await busyRequest('/api/state'),snapshot,'opening follow-ups does not write anything');
+  await busyRequest('/api/application',{id:late.id,follow_up_on:''});
+  await run('pollDashboard()');
+  assert.equal(document.activeElement.id,'dashboard-todo-heading');
+  assert.equal(byid('dashboard-hidden-followups').textContent,'查看其余 1 条跟进提醒');
+  await busyRequest('/api/application',{id:today.id,status:'closed'});
+  await run('pollDashboard()');
+  assert.equal(document.querySelector('#dashboard-hidden-followups'),undefined);
+
 }finally{
   server.kill();
   await exited;
