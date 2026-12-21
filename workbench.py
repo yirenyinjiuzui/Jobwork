@@ -556,6 +556,8 @@ class Store:
                 changes=detect_changes(old,jobs,initialized=bool(stale['initialized']))
                 missing=[]
                 warning=''
+                info=None
+                deadline_gaps={}
                 if src['provider']!='demo':
                     missing=[j['id'] for j in changes['closed']]
                     # Absence (including empty/old snapshots) is not closure evidence.
@@ -570,13 +572,28 @@ class Store:
                     for j in jobs:seen[j['source_id']]=now()
                     info.update(token=request_token,missing=missing,seen_at=seen,observed_at=now(),
                                 returned=[j['source_id'] for j in jobs])
-                    db.execute('INSERT INTO settings(key,value) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value',
-                        ('source_review:'+str(src['id']),json.dumps(info,ensure_ascii=False)))
+                    deadline_gaps=info.setdefault('deadline_gaps',{})
                 previous_by_id={item['source_id']:item for item in old} if not changes['baseline'] else {}
                 for item in changes['jobs']:
-                    if previous := previous_by_id.get(item['source_id']):
+                    key=item['source_id']
+                    previous=previous_by_id.get(key)
+                    if info is not None:
+                        # Keep omitted dates out of the displayed snapshot, but
+                        # don't lose the comparison point for an open role.
+                        if not previous or not previous['active']:
+                            deadline_gaps.pop(key,None)
+                        elif item['deadline']:
+                            last=deadline_gaps.pop(key,'')
+                            if last and not previous['deadline']:
+                                previous={**previous,'deadline':last}
+                        elif previous['deadline']:
+                            deadline_gaps[key]=previous['deadline']
+                    if previous:
                         self._notify_earlier_saved_deadline(db,previous,item)
                     self.put_job(db,item,src['id'])
+                if info is not None:
+                    db.execute('INSERT INTO settings(key,value) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value',
+                        ('source_review:'+str(src['id']),json.dumps(info,ensure_ascii=False)))
                 for kind,label in (('new','新岗位'),('reopened','岗位重新开放')):
                     for item in changes[kind]:
                         db.execute('INSERT INTO notifications(title,body,url,created_at) VALUES (?,?,?,?)',
@@ -606,6 +623,7 @@ class Store:
                 raise ValueError('需原职位页链接及明确关闭原因，不能以接口缺席代替证据')
             db.execute('UPDATE jobs SET active=0 WHERE id=?',(job['id'],))
             info['missing'].remove(job['id'])
+            info.get('deadline_gaps',{}).pop(job['source_id'],None)
             info.setdefault('closed_at',{})[job['source_id']]=now()
             proof={'job_id':job['id'],'source_id':job['source_id'],'url':evidence,'reason':reason,'confirmed_at':now()}
             info.setdefault('closure_evidence',{})[str(job['id'])]=proof

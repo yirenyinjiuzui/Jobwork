@@ -63,6 +63,45 @@ class VerificationTests(unittest.TestCase):
   self.check([{**a,'deadline':'2027-02-09'},b])
   self.assertEqual(self.s.state()['notifications'],[])
 
+ def test_earlier_source_deadline_after_an_omission_still_notifies_once(self):
+  old='2027-02-12'
+  early='2027-02-10'
+  a={**self.a,'deadline':old}
+  b={**self.b,'deadline':old}
+  self.check([a,b])
+  apps=[self.s.save_job_as_application(j['id']) for j in self.jobs()]
+  self.check([{**a,'deadline':''},b])
+  self.s=Store(self.s.file)
+  self.check([{**a,'deadline':''},b])
+  jobs={j['requisition']:j for j in self.jobs()}
+  self.assertEqual([jobs[k]['deadline'] for k in ('A-1','B-2')],['',old])
+  self.assertEqual(self.s.state()['notifications'],[])
+  self.check([{**a,'deadline':early},b])
+  notes=self.s.state()['notifications']
+  self.assertEqual(len(notes),1)
+  self.assertIn('截止提前',notes[0]['title'])
+  self.assertIn(f'A-1 · {old} → {early}',notes[0]['body'])
+  self.assertEqual(notes[0]['url'],a['url'])
+  self.check([{**a,'deadline':''},b])
+  self.check([{**a,'deadline':early},b])
+  self.assertEqual(self.s.state()['notifications'],notes)
+  self.assertCountEqual(self.s.applications(),apps)
+
+ def test_closed_role_does_not_carry_an_omitted_deadline_past_reopening(self):
+  a={**self.a,'deadline':'2027-02-12'}
+  self.check([a])
+  app=self.s.save_job_as_application(self.jobs()[0]['id'])
+  gap={**a,'deadline':''}
+  self.check([gap])
+  self.check([])
+  job=self.jobs()[0]
+  self.s.confirm_job_closed(dict(id=job['id'],token=job['source_verification']['close_token'],
+     reviewed=True,evidence_url=job['url'],reason='Synthetic closed page'))
+  self.assertEqual(self.check([gap])['reopened'],1)
+  self.check([{**a,'deadline':'2027-02-10'}])
+  self.assertEqual([n['title'] for n in self.s.state()['notifications']],['岗位重新开放 · Fictional Source'])
+  self.assertEqual(self.s.applications(),[app])
+
  def test_an_earlier_ledger_deadline_and_a_reopened_role_do_not_send_deadline_alerts(self):
   a={**self.a,'deadline':'2027-02-12'}
   self.check([a])
