@@ -4,7 +4,7 @@ from tempfile import TemporaryDirectory
 from contextlib import closing
 import sqlite3,subprocess,sys,unittest,json,threading
 from urllib.request import Request,urlopen
-from data_snapshot import snapshot
+from data_snapshot import snapshot, verify_backup, restore_verified
 from workbench import Store,SCHEMA
 from server import WorkbenchServer
 class CompatibilityTests(unittest.TestCase):
@@ -25,6 +25,32 @@ class CompatibilityTests(unittest.TestCase):
  def test_columns_and_unique(self):
   self.make(SCHEMA.replace('identity TEXT UNIQUE NOT NULL','identity TEXT NOT NULL'));self.reject('uniqueness')
   self.src.unlink();self.make(SCHEMA.replace('active INTEGER NOT NULL DEFAULT 1','active TEXT NOT NULL DEFAULT 1'));self.reject('jobs.active')
+ def test_partial_unique_company_index_cannot_certify_a_workbench_backup(self):
+  self.make(SCHEMA.replace('name_key TEXT UNIQUE NOT NULL','name_key TEXT NOT NULL',1))
+  with closing(sqlite3.connect(self.src)) as db, db:
+   db.execute('CREATE UNIQUE INDEX only_some_company_names ON companies(name_key) WHERE length(name_key)>0')
+   db.execute("INSERT INTO companies VALUES(1,'Fictional Partial','fictional partial','','','')")
+   self.assertEqual(db.execute('PRAGMA integrity_check').fetchone(),('ok',))
+   self.assertIsNone(db.execute('PRAGMA foreign_key_check').fetchone())
+  original=self.src.read_bytes()
+  from hashlib import sha256
+  with self.assertRaisesRegex(ValueError,'uniqueness.*companies'):verify_backup(self.src)
+  with self.assertRaisesRegex(ValueError,'uniqueness.*companies'):restore_verified(self.src,self.dst,sha256(original).hexdigest())
+  self.reject('uniqueness.*companies')
+  self.assertEqual(self.src.read_bytes(),original)
+
+ def test_full_explicit_unique_company_index_remains_compatible(self):
+  self.make(SCHEMA.replace('name_key TEXT UNIQUE NOT NULL','name_key TEXT NOT NULL',1))
+  with closing(sqlite3.connect(self.src)) as db, db:
+   db.execute('CREATE UNIQUE INDEX full_company_names ON companies(name_key)')
+  store=Store(self.src)
+  company=store.save_company({'name':'Fictional Full'})
+  snapshot(self.src,self.dst)
+  self.assertEqual(verify_backup(self.dst)['counts']['companies'],1)
+  after=Store(self.dst).save_company({'name':'Fictional Full','notes':'real post-restore update'})
+  self.assertEqual(after['id'],company['id'])
+  self.assertEqual(after['notes'],'real post-restore update')
+
  def test_view_and_trigger(self):
   self.make()
   with closing(sqlite3.connect(self.src)) as c, c:c.execute('DROP TABLE notifications');c.execute('CREATE VIEW notifications AS SELECT 1 AS id')
