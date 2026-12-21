@@ -1353,6 +1353,10 @@ function noticeTargetLabel(a){
 }
 function renderPreview({token,notice:n,match:m,retained_reply_deadlines:retained={}}){
   if(!n||!token)throw new Error('没有收到有效的预览结果。');
+  if(n.unsent){
+    const heading=node('h3','','未发送邮件，不能导入');heading.tabIndex=-1;
+    return node('section','details',heading,paragraph('请改用招聘方实际发来的邮件。台账未写入。','meta'));
+  }
   const rows=state.applications||[];
   const options=n.assessment_completion?[['','请选择对应的已有投递']]:[['','请选择对应岗位或新建'],['__new','新建投递记录']];
   options.push(...rows.map(a=>[String(a.id),noticeTargetLabel(a)]));
