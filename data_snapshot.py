@@ -25,7 +25,9 @@ def validate_schema(db):
         tables=[r[0] for r in reference.execute("SELECT name FROM sqlite_master WHERE type='table'")]
         optional={'applications':{'resume_label','submitted_at','interview_reply_by','follow_up_on'},'history':{'sent_precision'}}
         def unique_columns(con,table):
-            return {tuple(r[2] for r in con.execute('PRAGMA index_info("'+idx[1].replace('"','""')+'")'))
+            # A partial unique index does not satisfy an unqualified
+            # ON CONFLICT target even when it uses the same columns.
+            return {(bool(idx[4]), tuple(r[2] for r in con.execute('PRAGMA index_info("'+idx[1].replace('"','""')+'")')))
                     for idx in con.execute('PRAGMA index_list("'+table+'")') if idx[2]}
         def foreign_keys(con,table):
             return sorted(tuple(r[2:]) for r in con.execute('PRAGMA foreign_key_list("'+table+'")'))
