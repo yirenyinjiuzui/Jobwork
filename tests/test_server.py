@@ -462,6 +462,63 @@ class API(unittest.TestCase):
                 self.assertEqual(current[field],original)
                 self.assertIn('时区',json.dumps(self.get('/api/history?id='+str(app['id'])),ensure_ascii=False))
 
+    def test_space_separated_invitation_timezone_paste_eml_and_calendar(self):
+        cases = (
+            ('2027-01-06 18:30Z', '2027-01-07T02:30+08:00', '20270106T183000Z', 'exact'),
+            ('2027-01-06 18:30+00:00', '2027-01-07T02:30+08:00', '20270106T183000Z', 'exact'),
+            ('2027-01-06 18:30+0530', '2027-01-06T21:00+08:00', '20270106T130000Z', 'exact'),
+            ('2027-01-06T18:30Z', '2027-01-07T02:30+08:00', '20270106T183000Z', 'exact'),
+            ('2027-01-06 18:30 UTC', '2027-01-07T02:30+08:00', '20270106T183000Z', 'exact'),
+            ('2027-01-06 14:00-15:00 HKT', '2027-01-06T14:00+08:00', '20270106T060000Z', 'exact'),
+            ('2027-01-06 14:00-15:00', '2027-01-06T14:00+08:00', '20270106T060000Z', 'estimated'),
+            ('2027-01-06T18:30-04:00', '2027-01-07T06:30+08:00', '20270106T223000Z', 'exact'),
+            ('2027-01-06 18:30Z+03:00', '', '', 'unknown'),
+            ('2027-01-06 18:30+00:00Z', '', '', 'unknown'),
+            ('2027-01-06 18:30+08:60', '', '', 'unknown'),
+            ('2027-01-06T18:30+08:60', '', '', 'unknown'),
+            ('2027-01-06', '2027-01-06', '20270106', 'date'),
+        )
+        title = 'Software Engineering Intern'
+        for i, (clock, local, utc, precision) in enumerate(cases):
+            for channel in ('paste', 'eml'):
+                with self.subTest(clock=clock, channel=channel):
+                    company = f'Fictional Harbour TZ {i} {channel}'
+                    a, b = [
+                        self.post('/api/application', dict(company=company, title=title, requisition=req,
+                                  status='submitted', submitted_at='2026-12-01T08:00+08:00'))['application']
+                        for req in ('A100', 'B100')
+                    ]
+                    body = (f'Company: {company}\nRole: {title}\nJob ID: A100\n'
+                            f'Interview invitation. Date/Time: {clock}.')
+                    if channel == 'eml':
+                        message = EmailMessage()
+                        message['Subject'] = 'Interview invitation'
+                        message['Date'] = 'Sat, 19 Dec 2026 09:00:00 +0000'
+                        message['From'] = 'jobs@example.invalid'
+                        message.set_content(body)
+                        data = dict(eml_base64=b64encode(message.as_bytes()).decode())
+                    else:
+                        data = dict(text=body, company=company, title=title,
+                                    requisition='A100', received_at='2026-12-19T09:00Z')
+                    preview = self.post('/api/notice/preview', data)
+                    applications = self.get('/api/state')['applications']
+                    self.assertIn(a, applications)
+                    self.assertIn(b, applications)
+                    self.assertEqual(self.store.history(a['id']), [])
+                    self.assertEqual(preview['match']['match_id'], a['id'])
+                    self.assertEqual(preview['notice']['interview_at'], local)
+                    self.assertEqual(preview['notice']['date_precision']['interview_at'], precision)
+                    if not local:
+                        self.assertIn('时区', preview['notice']['notes'])
+                    result = self.post('/api/notice/apply', dict(token=preview['token'], application_id=a['id']))
+                    self.assertEqual(result['application']['interview_at'], local)
+                    self.assertIn(b, self.get('/api/state')['applications'])
+                    self.assertEqual(self.store.history(b['id']), [])
+                    if utc:
+                        with urlopen(self.url + f'/api/calendar?id={a["id"]}', timeout=4) as response:
+                            key = 'DTSTART;VALUE=DATE' if len(utc) == 8 else 'DTSTART'
+                            self.assertIn(f'{key}:{utc}', response.read().decode())
+
     def test_valid_offset_followed_by_description_paste_and_eml(self):
         cases=(
             ('2026-12-03 10:00 GMT+05:30 - video interview.', '2026-12-03T12:30+08:00'),
