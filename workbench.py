@@ -704,7 +704,9 @@ class Store:
             return {'events':rows[:50],'has_more':len(rows)>50}
 
     def import_notice(self, notice, id=None, create=False, overrides=None):
-        from tracker import apply_notice, match_application, application_chronology, retained_interview_reply_deadline, _utc
+        from tracker import apply_notice, match_application, application_chronology, retained_interview_reply_deadline, _utc, _UNSENT_MAIL_WARNING
+        if notice.get('unsent'):
+            raise ValueError(_UNSENT_MAIL_WARNING)
         import assessment_tasks as tasks_api
         overrides=overrides or {}
         clear_reply=overrides.get('clear_interview_reply') is True
