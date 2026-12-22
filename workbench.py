@@ -709,6 +709,9 @@ class Store:
             raise ValueError(_UNSENT_MAIL_WARNING)
         import assessment_tasks as tasks_api
         overrides=overrides or {}
+        if notice.get('delivery_report') and (
+                id is None or create or set(overrides) - {'review_confirmed'}):
+            raise ValueError('投递状态报告只能明确关联已有岗位并留存历史，不可新建或变更投递。')
         clear_reply=overrides.get('clear_interview_reply') is True
         explicit_target=id is not None and not create
         if notice.get('requires_review') and overrides.get('review_confirmed') is not True:

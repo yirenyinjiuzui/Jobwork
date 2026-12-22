@@ -1863,6 +1863,61 @@ try{
   assert.equal(calendarEditor.value,'Unsaved title stays');
   assert.equal(await (await fetch(host+'/api/calendar/all')).status,400);
   console.log('BULK CALENDAR BOARD PASS: available after first dated state, hidden after last, independent of filters, editor preserved.');
+  // Delivery reports disclose the detected identity but allow only an
+  // explicitly confirmed existing application/history, never a status edit.
+  const deliveryA=(await run("request('/api/application',{company:'Fictional Report UI',title:'Software Intern',requisition:'HK-A',status:'interview',submitted_at:'2026-12-01T09:00+08:00',interview_at:'2027-02-04T10:00+08:00'})")).application;
+  const deliveryB=(await run("request('/api/application',{company:'Fictional Report UI',title:'Software Intern',requisition:'HK-B',status:'submitted',submitted_at:'2026-12-01T09:00+08:00'})")).application;
+  await run('refresh()');
+  const dsn=Buffer.from([
+    'From: system@example.invalid','Subject: Delivery report','Date: Sat, 19 Dec 2026 10:08:00 +0000',
+    'MIME-Version: 1.0','Content-Type: multipart/report; report-type=delivery-status; boundary=dsn','',
+    '--dsn','Content-Type: text/plain','','Company: Fictional Report UI','Role: Software Intern',
+    'Job ID: HK-A','Delivery was unsuccessful.','--dsn','Content-Type: message/delivery-status','',
+    'Reporting-MTA: dns; example.invalid','','Final-Recipient: rfc822; hiring@example.invalid',
+    'Action: failed','Status: 5.1.1','','--dsn--',''
+  ].join('\r\n')).toString('base64');
+  const beforeReport=await run("request('/api/state')");
+  const readReport=()=>run(`request('/api/notice/preview',{eml_base64:${JSON.stringify(dsn)}})`);
+  const prepareReport=async()=>run(`renderPreview(${JSON.stringify(await readReport())})`);
+  const report=await prepareReport();
+  assert.match(report.querySelector('h3').textContent,/投递状态报告/);
+  assert.match(report.textContent,/HK-A/);
+  assert.match(report.textContent,/不会新建岗位、修改当前状态或日程/);
+  const reportForm=report.querySelector('form');
+  assert.equal(reportForm.elements.target.value,'');
+  assert(!nodes(reportForm.elements.target).some(o=>o.value==='__new'));
+  for(const field of ['status','deadline','interview_at','interview_reply_by','next_action'])assert.equal(reportForm.elements[field],undefined);
+  const sendReport=async f=>{
+    f.handlers.submit({preventDefault(){}});
+    for(let i=0;i<100;i++){if(!run('pendingActions'))return;await new Promise(r=>setTimeout(r,15));}
+    throw Error('report form timeout');
+  };
+  await sendReport(reportForm);
+  assert.match(byid('errors').textContent,/请选择已有投递/);
+  reportForm.elements.target.value=String(deliveryA.id);
+  reportForm.elements.target.handlers.change();
+  assert.match(report.querySelector('#review-selected-target').textContent,/HK-A/);
+  await sendReport(reportForm);
+  assert.match(byid('errors').textContent,/勾选已复核/);
+  assert.deepEqual((await run("request('/api/state')")).applications,beforeReport.applications);
+  reportForm.elements.review_confirmed.checked=true;
+  await sendReport(reportForm);
+  assert.match(byid('status').textContent,/已留存/);
+  const historyA=()=>run(`request('/api/history?id=${deliveryA.id}')`);
+  const historyB=()=>run(`request('/api/history?id=${deliveryB.id}')`);
+  const countResult=r=>Array.isArray(r)?r.length:r.history.length;
+  assert.equal(countResult(await historyA()),1);
+  assert.equal(countResult(await historyB()),0);
+  const afterReport=await run("request('/api/state')");
+  assert.deepEqual(afterReport.applications,beforeReport.applications);
+  assert.deepEqual(afterReport.today,beforeReport.today);
+  assert.deepEqual(afterReport.notifications,beforeReport.notifications);
+  const again=await prepareReport(), againForm=again.querySelector('form');
+  againForm.elements.target.value=String(deliveryA.id);againForm.elements.review_confirmed.checked=true;
+  await sendReport(againForm);assert.match(byid('status').textContent,/没有重复写入/);
+  assert.equal(countResult(await historyA()),1);
+  assert.equal(countResult(await historyB()),0);
+  console.log('DELIVERY REPORT PASS: manual existing target and review, no status/date/new-record controls, history only and no duplicate.');
 }finally{
   server.kill();
   await exited;
