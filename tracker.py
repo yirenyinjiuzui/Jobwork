@@ -663,6 +663,9 @@ def _mail_identity(text):
     return fields, evidence, conflicts
 
 
+_UNSENT_MAIL_WARNING = '这封邮件标记为未发送，不能作为招聘方通知导入。请选择招聘方实际发来的邮件。'
+
+
 def parse_eml(raw: bytes):
     """Decode BOTH plain/HTML alternatives locally; attachments are not evidence."""
     if not isinstance(raw, bytes) or not raw:
@@ -702,19 +705,22 @@ def parse_eml(raw: bytes):
     text = '\n'.join(filter(None, [subject, richest['text']]))
     return {'text': text, 'bodies': bodies,
             'received_at': anchor.astimezone(HKT).isoformat(timespec='seconds') if anchor else '',
-            'subject': subject, 'sender': sender, 'message_id': _clean(msg.get('Message-ID', ''))}
+            'subject': subject, 'sender': sender, 'message_id': _clean(msg.get('Message-ID', '')),
+            'unsent': any(str(value).strip() == '1' for value in msg.get_all('X-Unsent', []))}
 
 
 def parse_eml_notice(mail, received_at=None, source_url='', company='', title='', requisition=''):
     """Conservative MIME reconciliation with quoted, inert, scoped evidence."""
     parts = ([{'source': '邮件主题', 'text': mail['subject']}] if mail.get('subject') else []) + mail.get('bodies', [])
-    notice = _parse_notice_parts(parts, received_at or mail.get('received_at'), source_url, company, title, requisition)
-    notice['is_eml'] = True
+    unsent = mail.get('unsent', False)
+    notice = _parse_notice_parts(parts, received_at or mail.get('received_at'), source_url, company, title, requisition,
+                                 review_reasons=(_UNSENT_MAIL_WARNING,) if unsent else ())
+    notice.update(is_eml=True, unsent=unsent)
     return notice
 
 
-def _parse_notice_parts(parts, received_at, source_url, company, title, requisition, legacy_fingerprint=None):
-    evidence, reasons, candidates = [], [], []
+def _parse_notice_parts(parts, received_at, source_url, company, title, requisition, legacy_fingerprint=None, *, review_reasons=()):
+    evidence, reasons, candidates = [], list(review_reasons), []
     identities = {k: {} for k in _MAIL_LABELS}
     states = set()
     for part in parts:
