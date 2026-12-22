@@ -74,6 +74,19 @@ const text=()=>byid('content').textContent;
 const submit=async(field)=>{const e=byid(field);const form=nodes(root).find(x=>x.tagName==='form'&&nodes(x).includes(e));assert(form,'form for '+field);form.handlers.submit({preventDefault(){}});for(let i=0;i<100;i++){if(!run('pendingActions'))return;await new Promise(r=>setTimeout(r,15));}throw Error('form timeout');};
 async function main(){
   await run('refresh()');assert(text().includes('今天先做什么'));
+  // An unsent draft gets an explanation, not a write form.
+  const draftMail=Buffer.from([
+    'From: candidate@example.invalid','Subject: Application update','X-Unsent: 1',
+    'Date: Sat, 19 Dec 2026 10:08:00 +0000','',
+    'Company: Fictional Harbour Receipt Lab','Role: Software Engineering Intern','Job ID: HK-B18',
+    'Your application for Software Engineering Intern was submitted. Thank you for applying.'
+  ].join('\r\n')).toString('base64');
+  const draftPreview=await run(`request('/api/notice/preview',{eml_base64:${JSON.stringify(draftMail)}})`);
+  const blocked=run(`renderPreview(${JSON.stringify(draftPreview)})`);
+  assert.match(blocked.querySelector('h3').textContent,/未发送邮件，不能导入/);
+  assert.equal(blocked.querySelector('h3').tabIndex,-1);
+  assert.match(blocked.textContent,/台账未写入/);
+  assert.equal(blocked.querySelector('form'),undefined);
   // The target stays unselected on an ambiguous notice, even when both rows have the same company, title and requisition.
   const optionsPreview=run(`(() => {
     const previous=state.applications;

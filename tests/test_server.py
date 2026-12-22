@@ -608,6 +608,64 @@ class API(unittest.TestCase):
         self.assertIn('DTSTART:20261203T010000Z', calendar)
         self.assertIn('DTSTART:20261202T100000Z', calendar)
 
+    def test_eml_draft_cannot_be_imported_as_employer_receipt(self):
+        company, title = 'Fictional Harbour Receipt Lab', 'Software Engineering Intern'
+        a, b = [self.post('/api/application', dict(company=company, title=title,
+                    requisition=req, status='submitted', submitted_at='2026-12-01T09:00+08:00'))['application']
+                for req in ('HK-A17', 'HK-B18')]
+
+        def make_eml(body, marker=None, sender='hiring@example.invalid'):
+            msg = EmailMessage()
+            msg['Subject'] = 'Application update'
+            msg['From'] = sender
+            msg['Date'] = 'Sat, 19 Dec 2026 10:08:00 +0000'
+            if marker is not None:
+                msg['X-Unsent'] = marker
+            msg.set_content(f'Company: {company}\nRole: {title}\n{body}')
+            return {'eml_base64': b64encode(msg.as_bytes()).decode()}
+
+        def snapshot():
+            state = self.get('/api/state')
+            return (state['applications'], state['today'], state['notifications'],
+                    self.store.history(a['id']), self.store.history(b['id']))
+
+        before = snapshot()
+        text = 'Your application for Software Engineering Intern was submitted. Thank you for applying.'
+        for suspect in (make_eml(text), make_eml('Job ID: HK-A17\nJob ID: HK-B18\n'+text),
+                        make_eml('Job ID: HK-B18\nI am applying for the internship. My CV is attached.',
+                                 sender='candidate@example.invalid')):
+            with self.subTest(suspect=suspect):
+                preview = self.post('/api/notice/preview', suspect)
+                self.assertIsNone(preview['match']['match_id'])
+                self.assertTrue(preview['notice']['requires_review'])
+        draft = self.post('/api/notice/preview', make_eml('Job ID: HK-B18\n'+text, marker='1'))
+        self.assertIsNone(draft['match']['match_id'])
+        self.assertTrue(draft['notice']['requires_review'])
+        self.assertFalse(draft['notice']['has_explicit_status'])
+        self.assertTrue(any('未发送' in warning for warning in draft['notice']['warnings']))
+        self.assertEqual(snapshot(), before)
+        for override in ({}, {'review_confirmed': True, 'status': 'waiting'}):
+            error = self.post('/api/notice/apply', dict(token=draft['token'],
+                              application_id=b['id'], overrides=override), expect=400)
+            self.assertIn('未发送', error['error'])
+        self.assertEqual(snapshot(), before)
+
+        actual_receipt = make_eml('Job ID: HK-A17\n'+text, marker='0')
+        received = self.post('/api/notice/preview', actual_receipt)
+        self.assertEqual(received['match']['match_id'], a['id'])
+        self.assertFalse(received['notice']['requires_review'])
+        self.assertEqual(snapshot(), before)
+        applied = self.post('/api/notice/apply', dict(token=received['token'], application_id=a['id']))
+        self.assertTrue(applied['applied'])
+        self.assertEqual(applied['application']['status'], 'waiting')
+        after = snapshot()
+        self.assertEqual((len(after[3]), len(after[4])), (1, 0))
+        self.assertIn(b, after[0])
+        repeated = self.post('/api/notice/preview', actual_receipt)
+        result = self.post('/api/notice/apply', dict(token=repeated['token'], application_id=a['id']))
+        self.assertTrue(result['duplicate'])
+        self.assertEqual(snapshot(), after)
+
     def test_eml_preview_preserves_estimate(self):
         prior=self.post('/api/application',dict(company='Example Hire',title='Analyst Intern',submitted_at='2026-11-01T10:00+08:00'))['application']
         msg=EmailMessage()
