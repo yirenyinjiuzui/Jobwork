@@ -338,6 +338,48 @@ class NoticeTests(unittest.TestCase):
                 self.assertFalse(notice['has_explicit_status'])
                 self.assertFalse(notice['deadline'])
                 self.assertTrue(any('2027-01-15 18:00 HKT' in e['quote'] for e in notice['evidence']))
+        for sentence in (warning,
+                warning.replace('if you do not', 'unless you'),
+                'You will not be shortlisted if you fail to upload your transcript by 2027-01-15 18:00 HKT.'):
+            for index, ch in enumerate(sentence):
+                if ch == ' ':
+                    wrapped = sentence[:index] + '\n' + sentence[index+1:]
+                    with self.subTest(pasted=wrapped):
+                        notice = self.parse(wrapped)
+                        self.assertTrue(notice['requires_review'])
+                        self.assertFalse(notice['has_explicit_status'])
+                        self.assertFalse(notice['deadline'])
+                        self.assertTrue(any(sentence.rstrip('.') in e['quote']
+                                            for e in notice['evidence']))
+        # A new, independently worded rejection is still a real decision even
+        # when the preceding warning has no final punctuation.
+        for rejection in ('Your application was unsuccessful.', 'your application was rejected.',
+                          'We regret to inform you that your application was unsuccessful.',
+                          'unfortunately, your application was unsuccessful.'):
+            body = warning.rstrip('.') + '\n' + rejection
+            with self.subTest(independent=rejection):
+                self.assertEqual(self.parse(body)['status'], 'closed')
+                msg = EmailMessage()
+                msg['Subject'] = 'Recruitment result'
+                msg.set_content(PREFIX + body)
+                n = parse_eml_notice(parse_eml(msg.as_bytes()))
+                self.assertEqual(n['status'], 'closed')
+                self.assertFalse(n['requires_review'])
+        # Paragraph or MIME part boundaries are not continuation whitespace.
+        for boundary in ('\n\n', '\n> quote\n'):
+            body = warning.split(' by ')[0] + ' by' + boundary + '2027-01-15 18:00 HKT.'
+            n = self.parse(body)
+            self.assertTrue(n['requires_review'])
+            self.assertFalse(any('2027-01-15' in e['quote']
+                                 for e in n['evidence'] if e['field'] == '条件性结果'))
+        msg = EmailMessage()
+        msg['Subject'] = 'Recruitment documents'
+        msg.set_content(PREFIX + warning.split(' by ')[0] + ' by')
+        msg.add_alternative('<p>2027-01-15 18:00 HKT.</p>', subtype='html')
+        n = parse_eml_notice(parse_eml(msg.as_bytes()))
+        self.assertTrue(n['requires_review'])
+        self.assertFalse(any('2027-01-15' in e['quote']
+                             for e in n['evidence'] if e['field'] == '条件性结果'))
         for boundary in ('.\n', '\n\n', '\n> quoted material\n'):
             with self.subTest(boundary=boundary):
                 body = 'Your application will be unsuccessful' + boundary + 'If you wish to apply again, contact us.'

@@ -736,6 +736,13 @@ class API(unittest.TestCase):
             'Your application will be unsuccessful if you do not submit your transcript\nby 2027-01-15 18:00 HKT.',
             'Your application will be unsuccessful<br>if you do not submit your transcript by 2027-01-15 18:00 HKT.',
         ]
+        # Reproduce every possible single soft wrap in three original sentences,
+        # as both actual text/plain and HTML br, retaining the entire condition.
+        for sentence in variants[:3]:
+            for index, ch in enumerate(sentence):
+                if ch == ' ':
+                    variants.extend(sentence[:index] + spacer + sentence[index+1:]
+                                    for spacer in ('\n', '<br>'))
         for i, wording in enumerate(variants):
             with self.subTest(wording=wording):
                 a, b = [self.post('/api/application', dict(company=company, title=title,
@@ -802,28 +809,40 @@ class API(unittest.TestCase):
                 self.assertIn(b, snapshot()[0])
 
     def test_pasted_wrapped_conditional_rejection_preserves_history_and_dates(self):
-        company, title = 'Fictional Pasted Warning Lab', 'Software Intern'
-        a, b = [self.post('/api/application', dict(company=company, title=title,
-                 requisition=req, status='interview', submitted_at='2026-12-01',
-                 interview_at='2099-01-20 15:00', interview_reply_by='2099-01-18'))['application']
-                for req in ('PASTE-A', 'PASTE-B')]
-        text = (f'Company: {company}\nRole: {title}\nJob ID: PASTE-A\n'
-                'Your application will be unsuccessful\nif you do not submit your transcript\n'
-                'by 2027-01-15 18:00 HKT.')
-        before = self.get('/api/state')
-        p = self.post('/api/notice/preview', dict(text=text, received_at='2026-12-22T12:00+08:00'))
-        self.assertTrue(p['notice']['requires_review'])
-        self.assertFalse(p['notice']['has_explicit_status'])
-        self.assertIsNone(p['match']['match_id'])
-        self.post('/api/notice/apply', dict(token=p['token'], application_id=a['id']), expect=400)
-        self.assertEqual(self.get('/api/state')['applications'], before['applications'])
-        self.assertFalse(self.post('/api/notice/apply', dict(token=p['token'], application_id=a['id'],
-                             overrides={'review_confirmed': True}))['applied'])
-        after = self.get('/api/state')
-        for field in ('applications', 'today', 'notifications'):
-            self.assertEqual(after[field], before[field])
-        self.assertIn('2027-01-15 18:00 HKT', self.store.history(a['id'])[0]['notes'])
-        self.assertFalse(self.store.history(b['id']))
+        sentence = 'Your application will be unsuccessful if you do not submit your transcript by 2027-01-15 18:00 HKT.'
+        bodies = ['Your application will be unsuccessful\nif you do not submit your transcript\n'
+                  'by 2027-01-15 18:00 HKT.']
+        for gap in ('your transcript', 'by 2027', '15 18:00', '18:00 HKT'):
+            bodies.append(sentence.replace(gap, gap.replace(' ', '\n', 1), 1))
+        for index, body in enumerate(bodies):
+            with self.subTest(body=body):
+                company, title = f'Fictional Pasted Warning Lab {index}', 'Software Intern'
+                a, b = [self.post('/api/application', dict(company=company, title=title,
+                         requisition=req, status='interview', submitted_at='2026-12-01',
+                         interview_at='2099-01-20 15:00', interview_reply_by='2099-01-18'))['application']
+                        for req in (f'PASTE-{index}-A', f'PASTE-{index}-B')]
+                text = f'Company: {company}\nRole: {title}\nJob ID: {a["requisition"]}\n{body}'
+                before = self.get('/api/state')
+                p = self.post('/api/notice/preview', dict(text=text, received_at='2026-12-22T12:00+08:00'))
+                self.assertTrue(p['notice']['requires_review'])
+                self.assertFalse(p['notice']['has_explicit_status'])
+                self.assertFalse(p['notice']['deadline'])
+                self.assertIsNone(p['match']['match_id'])
+                self.assertTrue(any(sentence.rstrip('.') in e['quote'] for e in p['notice']['evidence']))
+                self.post('/api/notice/apply', dict(token=p['token'], application_id=a['id']), expect=400)
+                self.assertEqual(self.get('/api/state')['applications'], before['applications'])
+                self.assertFalse(self.post('/api/notice/apply', dict(token=p['token'], application_id=a['id'],
+                                   overrides={'review_confirmed': True}))['applied'])
+                after = self.get('/api/state')
+                for field in ('applications', 'today', 'notifications'):
+                    self.assertEqual(after[field], before[field])
+                reopened = Store(Path(self.folder.name)/'app.sqlite3')
+                self.assertIn(sentence.rstrip('.'), reopened.history(a['id'])[0]['notes'])
+                self.assertFalse(reopened.history(b['id']))
+                again = self.post('/api/notice/preview', dict(text=text, received_at='2026-12-22T12:00+08:00'))
+                self.assertTrue(self.post('/api/notice/apply', dict(token=again['token'], application_id=a['id'],
+                                   overrides={'review_confirmed': True}))['duplicate'])
+                self.assertEqual(len(reopened.history(a['id'])), 1)
 
     def test_reimported_eml_cannot_be_assigned_to_a_second_application(self):
         for mode in ('other', 'create', 'history-only'):

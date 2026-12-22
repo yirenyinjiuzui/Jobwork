@@ -67,15 +67,33 @@ _CANCELLATION_DATE_REVIEW = '通知同时提到面试取消和日期，无法确
 # Only a single soft line break may separate words. Paragraph breaks
 # and quote barriers are deliberately not whitespace in this expression.
 _CONDITIONAL_GAP = r'(?:[ \t]+|[ \t]*\n[ \t]*)'
+# Continuations may split the material name, deadline, date/time or zone.
+# A blank/quoted/HTML paragraph, sentence punctuation, or a separate
+# capitalized sentence or status/identity header remains a boundary.
+# Restrict cross-line continuation to likely words/numbers/date zones;
+# a distinct outcome must still be scanned as independent evidence.
+_CONDITIONAL_CONTINUATION = (
+    r'\n[ \t]*(?!\n|(?:company|employer|organization|organisation|role|position|job(?: title| id)?|'
+    r'requisition|vacancy|deadline|date|time|subject|from|to)\s*[:：#]|'
+    r'(?:your|the|this) application\s+(?:was|is|has been)\b|'
+    r'(?:unfortunately|regrettably)\b|thank you for applying\b|'
+    r'(?:your|the|this) interview\s+(?:was|is|has been)\b|'
+    r'we\s+(?:regret|are pleased|are sorry)\b|'
+    r'interview\s+(?:invitation|confirmation|confirmed|cancelled|rescheduled)\b|'
+    r'online\s+(?:assessment|test)\b|(?:assessment|test)\s+(?:invitation|deadline)\b)'
+    r'(?=(?-i:[a-z0-9]|[+-]\d|HKT\b|SGT\b|UTC\b|GMT\b|Z\b|'
+    r'Jan(?:uary)?\b|Feb(?:ruary)?\b|Mar(?:ch)?\b|Apr(?:il)?\b|May\b|Jun(?:e)?\b|'
+    r'Jul(?:y)?\b|Aug(?:ust)?\b|Sep(?:tember)?\b|Oct(?:ober)?\b|Nov(?:ember)?\b|Dec(?:ember)?\b))')
 _CONDITIONAL_REJECTION = re.compile(
-    rf'\b(?:will|would|may|might|could){_CONDITIONAL_GAP}(?:'
+    rf'\b(?:(?:(?:your|the|this){_CONDITIONAL_GAP}application|you){_CONDITIONAL_GAP})?'
+    rf'(?:will|would|may|might|could){_CONDITIONAL_GAP}(?:'
     rf'(?:become|be){_CONDITIONAL_GAP}unsuccessful|'
     rf'not{_CONDITIONAL_GAP}(?:be{_CONDITIONAL_GAP})?(?:shortlisted|selected|progress(?:ed|ing)?)|'
     rf'not{_CONDITIONAL_GAP}(?:be{_CONDITIONAL_GAP}moving|move|proceed|progress)|'
     rf'be{_CONDITIONAL_GAP}(?:rejected|closed|withdrawn))'
     r'\b[^.!。！？;；\n]{0,100}?(?:\n[ \t]*)?\b(?:if|unless)\b'
-    r'(?:[ \t]+|\n[ \t]*)[^.!。！？;；\n]{1,400}'
-    r'(?:\n[ \t]*(?:by|before|within|no later than)\b[^.!。！？;；\n]{1,200})?', re.I)
+    r'(?:[ \t]+|\n[ \t]*)'
+    rf'(?:[^.!。！？;；\n]|{_CONDITIONAL_CONTINUATION}){{1,400}}', re.I)
 _CONDITIONAL_REJECTION_REVIEW = '通知含条件性拒绝或补材料期限，并非已结束；请核实原文及实际截止，避免覆盖现有流程。'
 _NOT_OLD = re.compile(r'previous(?:ly)?|original(?:ly)?|formerly|old (?:time|date)|原定|原时间|原時間|旧时|舊時', re.I)
 _NEW = re.compile(r'rescheduled\s*(?:to|for)|new\s+(?:time|date|deadline)|updated\s+(?:time|date|deadline)|extended\s+to|改[为為到至]|新(?:时间|時間|日期|截止)|延期至|延長至|延长至|调整[至到为]|調整[至到為]', re.I)
@@ -566,7 +584,9 @@ def _parse_text(text, received_at=None, source_url='', company='', title='', req
         or _MULTIPLE_INTERVIEW_TIMES in date_warnings
         or next(_interview_date_mentions(active), None) is not None)
     offer_date_conflict = status == 'offer' and _MULTIPLE_DEADLINES in date_warnings
-    conditional_review = status == 'waiting' and not completion and bool(_CONDITIONAL_REJECTION.search(status_scope))
+    conditional_matches = (list(_CONDITIONAL_REJECTION.finditer(status_scope))
+                           if status == 'waiting' and not completion else [])
+    conditional_review = bool(conditional_matches)
     if conditional_review:
         warnings.append(_CONDITIONAL_REJECTION_REVIEW)
     if cancellation_date_conflict:
@@ -583,8 +603,17 @@ def _parse_text(text, received_at=None, source_url='', company='', title='', req
     relative_key = (dates.get('deadline') or dates.get('interview_reply_by')) if _RELATIVE.search(active) else ''
     fp = sha256(json.dumps([_norm(active), _norm(identity['company']), _norm(identity['title']),
                             _qid(identity['requisition']), relative_key], ensure_ascii=False).encode('utf-8')).hexdigest()
+    evidence = []
+    if conditional_review:
+        for match in conditional_matches[:3]:
+            quote = ' '.join(_mail_scope(match.group(0)).split())
+            evidence.append({'source': '粘贴通知当前正文', 'field': '条件性结果',
+                             'value': quote, 'quote': quote})
+    if original:
+        evidence.append({'source': '粘贴通知当前正文', 'field': 'text',
+                         'value': '', 'quote': _mail_scope(original)[:800]})
     return {**identity, **dates, 'status': status, 'next_action': ('确认是否还有下一轮安排' if completion else '向招聘方确认是否重新安排面试' if cancelled else STATUS_ACTION[status]) if explicit else '',
-            'evidence':[{'source':'粘贴通知当前正文','field':'text','value':'','quote':_mail_scope(original)[:800]}] if original else [],
+            'evidence': evidence,
             'confidence': confidence, 'has_explicit_status': explicit, 'completion': completion,
             **({'requires_review': True} if cancellation_date_conflict or offer_date_conflict or conditional_review else {}),
             'interview_cancelled': cancelled,
@@ -847,10 +876,13 @@ def _parse_notice_parts(parts, received_at, source_url, company, title, requisit
             start = status_text.rfind('\n', 0, match.start()) + 1
             if re.match(r'^\s*(?:' + '|'.join(_MAIL_LABELS.values()) + r')\s*[:：#]', status_text[start:match.start()], re.I):
                 return match.group(0)
-            quote = match.group(0).strip()
+            raw_quote = match.group(0).strip()
+            # Render a soft-wrapped sentence as one line in preview/history,
+            # retaining every word of the original conditional evidence.
+            quote = ' '.join(raw_quote.split())
             conditional_evidence.append({'source': part['source'], 'field': '条件性结果',
                 'value': quote, 'quote': quote})
-            return '\n' * quote.count('\n') or ' '
+            return '\n' * raw_quote.count('\n') or ' '
         status_text = _CONDITIONAL_REJECTION.sub(mask_conditional, status_text)
         for line in re.split(r'\n|(?<=[.!。])\s+', status_text):
             if re.match(r'^\s*(?:' + '|'.join(_MAIL_LABELS.values()) + r')\s*[:：#]', line, re.I):
