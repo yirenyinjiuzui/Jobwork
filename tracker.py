@@ -187,6 +187,16 @@ def _status(text):
     return 'waiting', False, 'low'
 
 
+# The legacy numeric fallback and pasted conflict detection use the same
+# labelled number syntax. Bare JR references remain a separate legacy guess,
+# never conflict evidence.
+_LABELLED_NUMERIC_REQUISITION = r'(?:requisition(?:\s+(?:id|number|no\.?))?|job id|vacancy id)'
+_NUMERIC_REQUISITION_VALUE = r'(?:[A-Z]{1,8}[-_])?\d{3,}(?:[-_]\w+)?'
+_UNPUNCTUATED_REQUISITION = re.compile(
+    r'^\s*' + _LABELLED_NUMERIC_REQUISITION + r'[ \t]+(' + _NUMERIC_REQUISITION_VALUE + r')[ \t]*$',
+    re.I | re.M)
+
+
 def _identity(text, company, title, requisition):
     fields = {}
     labels = {
@@ -208,7 +218,7 @@ def _identity(text, company, title, requisition):
             inferred = ''
         fields['company'] = inferred
     if not fields['requisition']:
-        found = re.search(r'\b(?:requisition(?:\s+(?:id|number|no\.?))?|job id|vacancy id)\s*[:#：]?\s*((?:[A-Z]{1,8}[-_])?\d{3,}(?:[-_]\w+)?)\b', text, re.I)
+        found = re.search(r'\b' + _LABELLED_NUMERIC_REQUISITION + r'\s*[:#：]?\s*(' + _NUMERIC_REQUISITION_VALUE + r')\b', text, re.I)
         if not found:
             found = re.search(r'\b(JR[-_]\d{4,})\b', text, re.I)
         fields['requisition'] = _clean(found[1] if found else '')
@@ -534,7 +544,7 @@ def parse_notice(text, received_at=None, source_url='', company='', title='', re
     # a rejection or schedule to the wrong application. Keep both as evidence
     # without changing the historic pasted-notice fingerprint.
     scope = _mail_scope(text)
-    _, identity_evidence, _ = _mail_identity(scope)
+    _, identity_evidence, _ = _mail_identity(scope, pasted=True)
     number_evidence = [{**e, 'source': '粘贴通知当前正文'} for e in identity_evidence
                        if e['field'] == 'requisition']
     if _clean(requisition):
@@ -545,7 +555,11 @@ def parse_notice(text, received_at=None, source_url='', company='', title='', re
     if conflicting_numbers and not notice['completion'] and notice['status'] != 'assessment':
         notice['warnings'].append('粘贴通知中的岗位编号与其他正文或手动提供的编号冲突，请人工核对。')
         notice['notes'] = '\n'.join(notice['warnings'])
-        notice['evidence'] = number_evidence[:10] + notice['evidence']
+        # Repeated identical labels must not crowd out a conflicting ID.
+        distinct_numbers = {}
+        for item in number_evidence:
+            distinct_numbers.setdefault(_qid(item['value']), item)
+        notice['evidence'] = list(distinct_numbers.values())[:10] + notice['evidence']
         notice.update(requires_review=True, has_explicit_status=False, confidence='low',
                       status='waiting', requisition='', deadline='', interview_at='',
                       interview_reply_by='', next_action='', date_precision={},
@@ -727,11 +741,13 @@ _MAIL_LABELS = {
 }
 
 
-def _mail_identity(text):
+def _mail_identity(text, *, pasted=False):
     fields, evidence, conflicts = {}, [], []
     for field, label in _MAIL_LABELS.items():
         hits = [(m[1].strip(), m[0].strip()) for m in re.finditer(
             r'^\s*(?:' + label + r')\s*[:：#]\s*([^\n]{1,150})$', text, re.I | re.M)]
+        if pasted and field == 'requisition':
+            hits.extend((m[1], m[0].strip()) for m in _UNPUNCTUATED_REQUISITION.finditer(text))
         # A narrative title must explicitly describe this application, not a bare ID.
         if not hits and field == 'title':
             for m in re.finditer(r'(?:your application for (?:the )?(?:(?:position|role) of )?|'
@@ -877,7 +893,7 @@ def _parse_notice_parts(parts, received_at, source_url, company, title, requisit
     conditional_evidence = []
     for part in parts:
         text = part['text']
-        identity, quotes, conflicts = _mail_identity(text)
+        identity, quotes, conflicts = _mail_identity(text, pasted=legacy_fingerprint is not None)
         reasons.extend(conflicts)
         evidence.extend({**q, 'source': part['source']} for q in quotes)
         for key, value in identity.items():
