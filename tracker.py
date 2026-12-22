@@ -713,9 +713,20 @@ def parse_eml(raw: bytes):
     # attached original/bounce in an ordinary employer message is not a report.
     report_type = str(msg.get_param('report-type', header='content-type') or '').lower()
     delivery_report = msg.get_content_type() == 'multipart/report' and report_type in ('delivery-status', 'global-delivery-status')
+    # The original message identity must not depend on a shared template or
+    # on the company, requisition or date supplied during preview. Treat a
+    # single well-formed Message-ID as an opaque identifier; without it we
+    # can only establish identity for the exact uploaded bytes.
+    ids = msg.get_all('Message-ID', [])
+    message_id = _clean(ids[0]) if ids else ''
+    valid_id = (len(ids) == 1 and not getattr(ids[0], 'defects', ()) and
+                re.fullmatch(r'<[^<>@\s]+@[^<>@\s]+>', message_id))
+    identity = b'message-id:' + message_id.encode('utf-8') if valid_id else b'file:' + raw
+    original_fingerprint = sha256(b'eml-v2:' + identity).hexdigest()
     return {'text': text, 'bodies': bodies,
             'received_at': anchor.astimezone(HKT).isoformat(timespec='seconds') if anchor else '',
-            'subject': subject, 'sender': sender, 'message_id': _clean(msg.get('Message-ID', '')),
+            'subject': subject, 'sender': sender, 'message_id': message_id,
+            'original_fingerprint': original_fingerprint,
             'unsent': any(str(value).strip() == '1' for value in msg.get_all('X-Unsent', [])),
             'delivery_report': report_type if delivery_report else ''}
 
@@ -762,6 +773,11 @@ def parse_eml_notice(mail, received_at=None, source_url='', company='', title=''
                                'value':report,'quote':'multipart/report; report-type='+report}] + [
             e for e in notice['evidence'] if e['field'] in ('company', 'title', 'requisition')]
     notice.update(is_eml=True, unsent=unsent, delivery_report=bool(report or diagnostic))
+    if mail.get('original_fingerprint'):
+        # Preserve both previous content-only formats for cautious lookup of
+        # existing histories; do not rewrite old rows that lack Message-ID.
+        notice['eml_legacy_fingerprint'] = notice['fingerprint']
+        notice['fingerprint'] = mail['original_fingerprint']
     return notice
 
 
