@@ -723,6 +723,69 @@ class API(unittest.TestCase):
         self.assertTrue(result['duplicate'])
         self.assertEqual(snapshot(), after)
 
+    def test_conditional_material_rejection_is_not_a_closed_application(self):
+        company, title = 'Fictional Material Deadline Lab', 'Software Intern'
+        variants = [
+            'Your application will be unsuccessful if you do not submit your transcript by 2027-01-15 18:00 HKT.',
+            'Your application will be unsuccessful unless you submit your transcript by 2027-01-15 18:00 HKT.',
+            'You will not be shortlisted if you fail to upload your transcript by 2027-01-15 18:00 HKT.',
+            'Your application was received. Your application may be unsuccessful if you do not submit your transcript by 2027-01-15 18:00 HKT.',
+        ]
+        for i, wording in enumerate(variants):
+            with self.subTest(wording=wording):
+                a, b = [self.post('/api/application', dict(company=company, title=title,
+                         requisition=req, status='interview', submitted_at='2026-12-01',
+                         interview_at='2099-01-20 15:00', interview_reply_by='2099-01-18'))['application']
+                        for req in (f'MAT-{i}-A', f'MAT-{i}-B')]
+                def eml(body, suffix):
+                    msg = EmailMessage()
+                    msg['Subject'] = 'Recruitment documents'
+                    msg['From'] = 'hiring@example.invalid'
+                    msg['Date'] = 'Tue, 22 Dec 2026 06:08:00 +0000'
+                    msg['Message-ID'] = f'<materials-{i}-{suffix}@example.invalid>'
+                    msg.set_content(f'Company: {company}\nRole: {title}\nJob ID: {a["requisition"]}\n{body}')
+                    return {'eml_base64': b64encode(msg.as_bytes()).decode()}
+                def snapshot():
+                    state = self.get('/api/state')
+                    return (state['applications'], state['today'], state['notifications'],
+                            self.store.history(a['id']), self.store.history(b['id']))
+
+                before = snapshot()
+                data = eml(wording, 'warning')
+                p = self.post('/api/notice/preview', data)
+                self.assertEqual(snapshot(), before)
+                n = p['notice']
+                self.assertTrue(n['requires_review'])
+                self.assertFalse(n['has_explicit_status'])
+                self.assertNotEqual(n['status'], 'closed')
+                self.assertFalse(n['deadline'])
+                self.assertIsNone(p['match']['match_id'])
+                self.assertTrue(any('条件性' in w for w in n['warnings']))
+                self.assertTrue(any('2027-01-15 18:00 HKT' in e['quote'] and 'transcript' in e['quote'] for e in n['evidence']))
+                self.post('/api/notice/apply', dict(token=p['token'], application_id=a['id']), expect=400)
+                self.assertEqual(snapshot(), before)
+                r = self.post('/api/notice/apply', dict(token=p['token'], application_id=a['id'],
+                              overrides={'review_confirmed': True}))
+                self.assertFalse(r['applied'])
+                self.assertEqual(r['application'], a)
+                after = snapshot()
+                self.assertEqual(after[:3], before[:3])
+                self.assertEqual((len(after[3]),len(after[4])),(1,0))
+                self.assertIn('2027-01-15 18:00 HKT',after[3][0]['notes'])
+                p = self.post('/api/notice/preview', data)
+                self.assertTrue(self.post('/api/notice/apply', dict(token=p['token'], application_id=a['id'],
+                    overrides={'review_confirmed': True}))['duplicate'])
+                self.assertEqual(snapshot(), after)
+                # A definitive past-tense rejection is not conditional just
+                # because the next sentence offers a future application.
+                p = self.post('/api/notice/preview', eml('Your application was unsuccessful. If you wish to apply again, contact us.', 'rejection'))
+                self.assertEqual(p['notice']['status'], 'closed')
+                self.assertFalse(p['notice']['requires_review'])
+                self.assertEqual(p['match']['match_id'], a['id'])
+                closed = self.post('/api/notice/apply', dict(token=p['token'], application_id=a['id']))
+                self.assertEqual(closed['application']['status'], 'closed')
+                self.assertIn(b, snapshot()[0])
+
     def test_reimported_eml_cannot_be_assigned_to_a_second_application(self):
         for mode in ('other', 'create', 'history-only'):
             with self.subTest(mode=mode):

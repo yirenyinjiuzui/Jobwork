@@ -61,6 +61,15 @@ _NON_YEAR_FIRST_SLASH_DATE = re.compile(r'(?<![\w/])(?:0?[1-9]|[12]\d|3[01])/(?:
 _MULTIPLE_INTERVIEW_TIMES = '检测到多个可能的面试时间，请手动确认。'
 _MULTIPLE_DEADLINES = '检测到多个可能的截止时间，请手动确认。'
 _CANCELLATION_DATE_REVIEW = '通知同时提到面试取消和日期，无法确定是原场次还是新安排；请核对后手动确认，不会自动更改台账。'
+# A prospective rejection followed by its condition is not a decision.
+# Keep the boundary at this sentence so a subsequent definite rejection is
+# still detected, and keep ordinary assessment/interview deadlines intact.
+_CONDITIONAL_REJECTION = re.compile(
+    r'\b(?:will|would|may|might|could)\s+(?:'
+    r'(?:become|be)\s+unsuccessful|not\s+(?:be\s+)?(?:shortlisted|selected|progress(?:ed|ing)?)|'
+    r'not\s+(?:be\s+moving|move|proceed|progress)|be\s+(?:rejected|closed|withdrawn))'
+    r'\b[^.!。！？;；\n]{0,100}?\b(?:if|unless)\b[^.!。！？;；\n]{1,400}', re.I)
+_CONDITIONAL_REJECTION_REVIEW = '通知含条件性拒绝或补材料期限，并非已结束；请核实原文及实际截止，避免覆盖现有流程。'
 _NOT_OLD = re.compile(r'previous(?:ly)?|original(?:ly)?|formerly|old (?:time|date)|原定|原时间|原時間|旧时|舊時', re.I)
 _NEW = re.compile(r'rescheduled\s*(?:to|for)|new\s+(?:time|date|deadline)|updated\s+(?:time|date|deadline)|extended\s+to|改[为為到至]|新(?:时间|時間|日期|截止)|延期至|延長至|延长至|调整[至到为]|調整[至到為]', re.I)
 
@@ -127,6 +136,7 @@ def _completed(text):
 
 
 def _status(text):
+    text = _CONDITIONAL_REJECTION.sub(' ', text)
     if re.search(r'(?:if|should you|如未|若未|如果|若通过|若通過|通过后|通過後|逾期)[^.!。\n]{0,100}', text, re.I):
         # Conditional warnings (e.g. noncompletion *will* result in withdrawal)
         # are not confirmed rejection evidence.
@@ -545,9 +555,12 @@ def _parse_text(text, received_at=None, source_url='', company='', title='', req
         or _MULTIPLE_INTERVIEW_TIMES in date_warnings
         or next(_interview_date_mentions(active), None) is not None)
     offer_date_conflict = status == 'offer' and _MULTIPLE_DEADLINES in date_warnings
+    conditional_review = status == 'waiting' and not completion and bool(_CONDITIONAL_REJECTION.search(active))
+    if conditional_review:
+        warnings.append(_CONDITIONAL_REJECTION_REVIEW)
     if cancellation_date_conflict:
         warnings.append(_CANCELLATION_DATE_REVIEW)
-    if cancellation_date_conflict or offer_date_conflict:
+    if cancellation_date_conflict or offer_date_conflict or conditional_review:
         status, explicit, confidence = 'waiting', False, 'low'
         dates = dict.fromkeys(dates, '')
         precisions = {}
@@ -562,7 +575,7 @@ def _parse_text(text, received_at=None, source_url='', company='', title='', req
     return {**identity, **dates, 'status': status, 'next_action': ('确认是否还有下一轮安排' if completion else '向招聘方确认是否重新安排面试' if cancelled else STATUS_ACTION[status]) if explicit else '',
             'evidence':[{'source':'粘贴通知当前正文','field':'text','value':'','quote':_mail_scope(original)[:800]}] if original else [],
             'confidence': confidence, 'has_explicit_status': explicit, 'completion': completion,
-            **({'requires_review': True} if cancellation_date_conflict or offer_date_conflict else {}),
+            **({'requires_review': True} if cancellation_date_conflict or offer_date_conflict or conditional_review else {}),
             'interview_cancelled': cancelled,
             'rescheduled': bool(re.search(r'reschedul|改期|重新安排',active,re.I)),
             'sent_precision': 'date' if len(_clean(received_at))==10 else 'exact' if received else 'unknown',
@@ -785,6 +798,7 @@ def _parse_notice_parts(parts, received_at, source_url, company, title, requisit
     evidence, reasons, candidates = [], list(review_reasons), []
     identities = {k: {} for k in _MAIL_LABELS}
     states = set()
+    conditional_evidence = []
     for part in parts:
         text = part['text']
         identity, quotes, conflicts = _mail_identity(text)
@@ -802,6 +816,9 @@ def _parse_notice_parts(parts, received_at, source_url, company, title, requisit
         for line in re.split(r'\n|(?<=[.!。])\s+', text):
             if re.match(r'^\s*(?:' + '|'.join(_MAIL_LABELS.values()) + r')\s*[:：#]', line, re.I):
                 continue
+            if _CONDITIONAL_REJECTION.search(line):
+                conditional_evidence.append({'source': part['source'], 'field': '条件性结果',
+                    'value': line[:250], 'quote': line[:250]})
             status, explicit, _ = _status(line)
             if explicit:
                 states.add(status)
@@ -830,6 +847,12 @@ def _parse_notice_parts(parts, received_at, source_url, company, title, requisit
             or _norm(title_value) in {'intern', 'trainee', 'graduate', '实习生', '校招生'}
             or re.search(r'\sor\s|[/／]|或', title_value, re.I)):
         reasons.append('岗位名称为缩写、泛称或多个可能岗位，请人工确认')
+    if conditional_evidence and states <= {'waiting'}:
+        # A mere receipt plus a future risk must not be labelled as a
+        # completed rejection or as a routine wait; keep the original words
+        # (including a material deadline) available for review and history.
+        reasons.append(_CONDITIONAL_REJECTION_REVIEW)
+        evidence[:0] = conditional_evidence[:3]
     if not states:
         reasons.append('未识别到明确状态，请人工确认')
     status = next(iter(states)) if len(states) == 1 else 'waiting'

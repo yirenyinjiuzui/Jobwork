@@ -310,6 +310,24 @@ class NoticeTests(unittest.TestCase):
         self.assertEqual(n['date_precision']['deadline'], 'estimated')
         self.assertEqual(self.parse('We regret to inform you that your application was unsuccessful.')['status'], 'closed')
 
+    def test_late_conditional_rejection_preserves_status_and_deadline_context(self):
+        warning = 'Your application will be unsuccessful unless you submit your transcript by 2027-01-15 18:00 HKT.'
+        for prefix in ('', 'Your application was received. '):
+            with self.subTest(prefix=prefix):
+                n = self.parse(prefix + warning)
+                self.assertTrue(n['requires_review'])
+                self.assertFalse(n['has_explicit_status'])
+                self.assertFalse(n['deadline'])
+                self.assertIn('条件性', n['notes'])
+                self.assertIn('2027-01-15 18:00 HKT', n['evidence'][0]['quote'])
+        n = self.parse('Online assessment deadline 2027-01-15 18:00 HKT. '
+                       'Your application will be unsuccessful if you fail to complete it.')
+        self.assertEqual(n['status'], 'assessment')
+        self.assertEqual(n['deadline'], '2027-01-15T18:00+08:00')
+        self.assertFalse(n.get('requires_review'))
+        n = self.parse('Your application was unsuccessful. If you wish to apply again, contact us.')
+        self.assertEqual(n['status'], 'closed')
+
     def test_relative_date_without_anchor_and_business_days(self):
         rm = self.parse('Complete the online assessment within 48 hOurS.', None)
         self.assertFalse(rm['deadline'])
