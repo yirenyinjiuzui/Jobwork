@@ -259,15 +259,20 @@ def _date_hits(line, received, *, offer_alternatives=False):
                 offset = None
             trailing_offset = re.match(r'\s*([+-])([\d:]*)', clause)
             zone = HKT
-            # A range such as 14:00-15:00 is not a UTC offset; only
-            # recognise a bare signed offset on an ISO-style timestamp.
             iso_clock = after[:1].upper() == 'T' and not meridiem
-            raw = offset or (trailing_offset if iso_clock else None)
+            # Mail systems can use a space instead of T. Recognize an
+            # attached Z or positive offset in that numeric form; a minus
+            # could be the end of an ordinary interview range (14:00-15:00).
+            space_clock = bool(
+                re.fullmatch(r'[0-9]{4}-[0-9]{2}-[0-9]{2}', m[0])
+                and re.fullmatch(r'[ \t]+[0-9]{2}:[0-9]{2}(?::[0-9]{2})?', after[:clock.end()])
+            )
+            bare_offset = trailing_offset if iso_clock or (space_clock and clause.startswith('+')) else None
+            raw = offset or bare_offset
             # Z is the complete UTC designator, not a suffix for a numeric
-            # offset. Do not silently prefer either marker when both appear
-            # in the timestamp (e.g. T10:00-05:30Z or T10:00Z-05:30).
-            z_at_start = re.match(r'\s*Z(?![A-Za-z0-9])', candidate, re.I) if iso_clock else None
-            numeric_markers = (offset, trailing_offset if iso_clock else None)
+            # offset. Do not silently prefer either marker when both appear.
+            z_at_start = re.match(r'\s*Z(?![A-Za-z0-9])', candidate, re.I) if iso_clock or space_clock else None
+            numeric_markers = (offset, bare_offset)
             z_after_offset = any(marker and re.match(r'\s*Z(?![A-Za-z0-9])', clause[marker.end():], re.I)
                                  for marker in numeric_markers)
             offset_after_z = z_at_start and _timezone_continues(clause[z_at_start.end():])
@@ -276,7 +281,7 @@ def _date_hits(line, received, *, offer_alternatives=False):
                 continue
             # A bare ISO offset and a separate GMT/UTC offset are two
             # distinct declarations. Never let the named one hide the first.
-            if iso_clock and trailing_offset and offset:
+            if bare_offset and offset:
                 hits.append((m.start(), m.end() + clock.end(), '', 'unknown', '存在多个时区偏移，请手动核对。'))
                 continue
             if raw:
