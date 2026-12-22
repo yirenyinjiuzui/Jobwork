@@ -792,6 +792,15 @@ class Store:
                         (id,notice['legacy_fingerprint'],notice.get('received_at',''))).fetchone()
             if prior:
                 return {'application':old,'duplicate':True,'applied':False,'warnings':['同一通知已记录']}
+            # An exact previously imported EML must not be reassigned or
+            # create another application through the review controls. Keep the
+            # check in the write transaction: preview snapshots alone don't
+            # detect history-only imports that leave application rows unchanged.
+            if notice.get('is_eml') and notice.get('fingerprint'):
+                linked=db.execute('SELECT application_id FROM history WHERE fingerprint=? LIMIT 1',
+                    (notice['fingerprint'],)).fetchone()
+                if linked:
+                    raise ValueError('同一封邮件已关联已有投递，请查看原岗位的通知历史；不能重复关联或新建。')
             compare_old=old
             if task_event and old and not base.get('review_only'):
                 compare_old={**old,'last_notice_at':task.get('notice_at','') if task else ''}
