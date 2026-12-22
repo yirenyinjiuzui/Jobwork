@@ -844,6 +844,57 @@ class API(unittest.TestCase):
                                    overrides={'review_confirmed': True}))['duplicate'])
                 self.assertEqual(len(reopened.history(a['id'])), 1)
 
+    def test_pasted_conflicting_recruitment_numbers_require_review(self):
+        for mode in ('manual-conflict', 'multiple-body', 'matching-control', 'assessment-conflict'):
+            with self.subTest(mode=mode):
+                company, title = 'Fictional Paste Identity ' + mode, 'Software Intern'
+                a, b = [self.post('/api/application', dict(company=company, title=title,
+                    requisition=req, status='interview', submitted_at='2026-12-01',
+                    interview_at='2027-01-20 15:00', interview_reply_by='2027-01-18 14:00'))['application']
+                    for req in ('PASTE-A', 'PASTE-B')]
+                text = f'Company: {company}\nRole: {title}\nJob ID: PASTE-A\n'
+                if mode in ('multiple-body', 'assessment-conflict'):
+                    text += 'Job ID: PASTE-B\n'
+                text += ('Online assessment invitation. Complete by 2027-01-15 18:00 HKT.'
+                    if mode == 'assessment-conflict' else 'Your application was unsuccessful.')
+                if mode == 'matching-control':
+                    text += '\n> Job ID: PASTE-B'
+                data = dict(text=text, received_at='2026-12-22T12:00+08:00')
+                if mode in ('manual-conflict', 'matching-control'):
+                    data['requisition'] = 'PASTE-B' if mode == 'manual-conflict' else 'ＰＡＳＴＥ－Ａ'
+                def snapshot():
+                    state = self.get('/api/state')
+                    return tuple(state[k] for k in ('applications','today','notifications'))
+                before = snapshot()
+                p = self.post('/api/notice/preview', data)
+                self.assertEqual(snapshot(), before)
+                if mode == 'matching-control':
+                    self.assertEqual(p['match']['match_id'], a['id'])
+                    self.assertEqual(p['notice']['status'], 'closed')
+                    self.assertEqual(self.post('/api/notice/apply', dict(token=p['token'], application_id=a['id']))['application']['status'], 'closed')
+                    self.assertFalse(self.store.history(b['id']))
+                    continue
+                self.assertIsNone(p['match']['match_id'])
+                self.assertTrue(p['notice']['requires_review'])
+                self.assertFalse(p['notice']['has_explicit_status'])
+                self.assertEqual(p['notice']['status'], 'waiting')
+                self.assertFalse(p['notice']['interview_at'])
+                self.assertIn('PASTE-A', str(p['notice']['evidence']))
+                self.assertIn('PASTE-B', str(p['notice']['evidence']))
+                self.post('/api/notice/apply', dict(token=p['token'], application_id=b['id']), expect=400)
+                self.assertEqual(snapshot(), before)
+                self.assertFalse(self.store.history(a['id']))
+                self.assertFalse(self.store.history(b['id']))
+                result = self.post('/api/notice/apply', dict(token=p['token'], application_id=a['id'], overrides={'review_confirmed': True}))
+                self.assertFalse(result['applied'])
+                self.assertEqual(snapshot(), before)
+                self.assertEqual(len(self.store.history(a['id'])), 1)
+                self.assertFalse(self.store.history(b['id']))
+                self.assertIn('PASTE-B', self.store.history(a['id'])[0]['notes'])
+                again = self.post('/api/notice/preview', data)
+                self.assertTrue(self.post('/api/notice/apply', dict(token=again['token'], application_id=a['id'], overrides={'review_confirmed':True}))['duplicate'])
+                self.assertEqual(len(self.store.history(a['id'])), 1)
+
     def test_reimported_eml_cannot_be_assigned_to_a_second_application(self):
         for mode in ('other', 'create', 'history-only'):
             with self.subTest(mode=mode):

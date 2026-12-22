@@ -528,13 +528,35 @@ def _date_candidates(text, status, received, *, offer_accept_only=False):
 def parse_notice(text, received_at=None, source_url='', company='', title='', requisition=''):
     """Return an editable notice preview with no side effects."""
     notice = _parse_text(text, received_at, source_url, company, title, requisition)
+    # For pasted ordinary messages, an optional manual recruitment number
+    # must not silently override a different number printed in the notice.
+    # Likewise, selecting the first of multiple explicit body IDs can send
+    # a rejection or schedule to the wrong application. Keep both as evidence
+    # without changing the historic pasted-notice fingerprint.
+    scope = _mail_scope(text)
+    _, identity_evidence, _ = _mail_identity(scope)
+    number_evidence = [{**e, 'source': '粘贴通知当前正文'} for e in identity_evidence
+                       if e['field'] == 'requisition']
+    if _clean(requisition):
+        value = _mail_scope(requisition).replace('\n', ' ')[:150]
+        number_evidence.append({'field': 'requisition', 'source': '手动提供',
+                                'value': value, 'quote': value})
+    conflicting_numbers = len({_qid(e['value']) for e in number_evidence if _qid(e['value'])}) > 1
+    if conflicting_numbers and not notice['completion'] and notice['status'] != 'assessment':
+        notice['warnings'].append('粘贴通知中的岗位编号与其他正文或手动提供的编号冲突，请人工核对。')
+        notice['notes'] = '\n'.join(notice['warnings'])
+        notice['evidence'] = number_evidence[:10] + notice['evidence']
+        notice.update(requires_review=True, has_explicit_status=False, confidence='low',
+                      status='waiting', requisition='', deadline='', interview_at='',
+                      interview_reply_by='', next_action='', date_precision={},
+                      completion=False, interview_cancelled=False)
     if not notice['completion'] and notice['status'] != 'assessment':
         return notice
     parts = [{'source': '粘贴通知当前正文', 'text': _mail_scope(text),
               'status_text': _mail_scope(text, keep_boundaries=True)}]
     parsed = _parse_notice_parts(parts, received_at, source_url, company, title, requisition,
                                  legacy_fingerprint=notice['fingerprint'])
-    if notice['completion'] or (parsed['assessment_id'] and parsed['status'] == 'assessment'):
+    if conflicting_numbers or notice['completion'] or (parsed['assessment_id'] and parsed['status'] == 'assessment'):
         return parsed
     return notice
 
