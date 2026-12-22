@@ -723,6 +723,163 @@ class API(unittest.TestCase):
         self.assertTrue(result['duplicate'])
         self.assertEqual(snapshot(), after)
 
+    def test_reimported_eml_cannot_be_assigned_to_a_second_application(self):
+        for mode in ('other', 'create', 'history-only'):
+            with self.subTest(mode=mode):
+                company, title = 'Fictional Double Mail Lab ' + mode, 'Software Intern'
+                a, b = [self.post('/api/application', dict(company=company, title=title,
+                            requisition=req, status='submitted', submitted_at='2026-12-01T09:00+08:00'))['application']
+                        for req in ('MAIL-A', 'MAIL-B')]
+
+                if mode == 'history-only':
+                    a = self.post('/api/application', dict(id=a['id'], status='interview',
+                        interview_at='2027-01-07T14:00+08:00', interview_reply_by='2027-01-05T14:00+08:00'))['application']
+
+                def eml(req):
+                    msg = EmailMessage()
+                    msg['Subject'] = 'Application received'
+                    msg['From'] = 'hiring@example.invalid'
+                    msg['Date'] = 'Tue, 22 Dec 2026 06:08:00 +0000'
+                    msg['Message-ID'] = f'<{mode}-{req}@example.invalid>'
+                    msg.set_content(f'Company: {company}\nRole: {title}\nJob ID: {req}\nYour application was received.')
+                    return {'eml_base64': b64encode(msg.as_bytes()).decode()}
+
+                def snapshot():
+                    state = self.get('/api/state')
+                    return (state['applications'], state['today'], state['notifications'],
+                            self.store.history(a['id']), self.store.history(b['id']))
+
+                data = eml('MAIL-A')
+                preview = self.post('/api/notice/preview', data)
+                self.assertEqual(preview['match']['match_id'], a['id'])
+                parallel = self.post('/api/notice/preview', data)
+                first = self.post('/api/notice/apply', dict(token=preview['token'], application_id=a['id']))
+                self.assertEqual(first['applied'], mode != 'history-only')
+                after = snapshot()
+                self.assertEqual((len(after[3]), len(after[4])), (1, 0))
+                self.assertIn(b, after[0])
+                target = dict(application_id=b['id'], overrides={'review_confirmed': True, 'status': 'waiting'}) if mode != 'create' else dict(
+                    create=True, overrides={'review_confirmed': True, 'status': 'waiting', 'requisition': 'MAIL-C'})
+                again = parallel if mode == 'history-only' else self.post('/api/notice/preview', data)
+                self.assertEqual(snapshot(), after)
+                rejected = self.post('/api/notice/apply', dict(token=again['token'], **target), expect=400)
+                self.assertIn('已关联', rejected['error'])
+                self.assertEqual(snapshot(), after)
+                again = self.post('/api/notice/preview', data)
+                repeated = self.post('/api/notice/apply', dict(token=again['token'], application_id=a['id']))
+                self.assertTrue(repeated['duplicate'])
+                self.assertEqual(snapshot(), after)
+                other = self.post('/api/notice/preview', eml('MAIL-B'))
+                self.assertEqual(other['match']['match_id'], b['id'])
+                self.assertTrue(self.post('/api/notice/apply', dict(token=other['token'], application_id=b['id']))['applied'])
+                self.assertEqual((len(self.store.history(a['id'])), len(self.store.history(b['id']))), (1, 1))
+
+    def test_independent_same_template_eml_receipts_do_not_conflict(self):
+        # Local Windows acceptance: same subject, body and timestamp, distinct
+        # Message-ID and From; no requisition in the original body.
+        for mode in ('different-id', 'no-id-different-file', 'same-id-reexport'):
+            with self.subTest(mode=mode):
+                company, title = 'Fictional Independent Mail ' + mode, 'Software Intern'
+                a, b = [self.post('/api/application', dict(company=company, title=title,
+                            requisition=req, status='submitted', submitted_at='2026-12-01T09:00+08:00'))['application']
+                        for req in ('MAIL-A', 'MAIL-B')]
+
+                def eml(req, message_id, extra_header=False):
+                    msg = EmailMessage()
+                    msg['Subject'] = 'Application received'
+                    msg['From'] = f'desk-{req}@example.invalid'
+                    msg['Date'] = 'Tue, 22 Dec 2026 06:08:00 +0000'
+                    if message_id:
+                        msg['Message-ID'] = message_id
+                    if extra_header:
+                        msg['X-Exported'] = 'fictional second export'
+                    msg.set_content(f'Company: {company}\nRole: {title}\nYour application was received.')
+                    return {'eml_base64': b64encode(msg.as_bytes()).decode()}
+
+                one_id = None if mode == 'no-id-different-file' else '<MAIL-A-22@example.invalid>'
+                two_id = None if mode == 'no-id-different-file' else (
+                    one_id if mode == 'same-id-reexport' else '<MAIL-B-22@example.invalid>')
+                # IDs are unique across fictional cases except for the deliberate replay.
+                if one_id:
+                    one_id = one_id.replace('@', '-' + mode + '@')
+                if two_id:
+                    two_id = two_id.replace('@', '-' + mode + '@')
+                first_data = eml('A', one_id)
+                second_data = eml('A' if mode == 'same-id-reexport' else 'B', two_id,
+                                  extra_header=mode == 'same-id-reexport')
+                override = {'review_confirmed': True, 'status': 'waiting'}
+                first = self.post('/api/notice/preview', first_data)
+                self.assertIsNone(first['match']['match_id'])
+                self.assertTrue(first['notice']['requires_review'])
+                self.assertTrue(self.post('/api/notice/apply', dict(token=first['token'],
+                    application_id=a['id'], overrides=override))['applied'])
+                second = self.post('/api/notice/preview', second_data)
+                if mode == 'same-id-reexport':
+                    error = self.post('/api/notice/apply', dict(token=second['token'],
+                        application_id=b['id'], overrides=override), expect=400)
+                    self.assertIn('已关联', error['error'])
+                    self.assertEqual(len(self.store.history(b['id'])), 0)
+                else:
+                    updated = self.post('/api/notice/apply', dict(token=second['token'],
+                        application_id=b['id'], overrides=override))
+                    self.assertTrue(updated['applied'])
+                    self.assertNotEqual(first['notice']['fingerprint'], second['notice']['fingerprint'])
+                    self.assertEqual(updated['application']['status'], 'waiting')
+                    self.assertEqual(len(self.store.history(b['id'])), 1)
+
+                after = self.get('/api/state')
+                self.assertEqual(len(self.store.history(a['id'])), 1)
+                for target in (dict(application_id=b['id']), dict(create=True)):
+                    again = self.post('/api/notice/preview', first_data)
+                    error = self.post('/api/notice/apply', dict(token=again['token'],
+                        **target, overrides=dict(override, requisition='MAIL-C')), expect=400)
+                    self.assertIn('已关联', error['error'])
+                    self.assertEqual(self.get('/api/state'), after)
+                again = self.post('/api/notice/preview', first_data)
+                self.assertTrue(self.post('/api/notice/apply', dict(token=again['token'],
+                    application_id=a['id'], overrides=override))['duplicate'])
+                self.assertEqual(self.get('/api/state'), after)
+                self.assertEqual(len(self.store.history(a['id'])), 1)
+
+    def test_legacy_eml_fingerprints_preserve_same_target_and_block_other_target(self):
+        from hashlib import sha256
+        for legacy in ('dated-content', 'undated-content'):
+            with self.subTest(legacy=legacy):
+                company, title = 'Fictional Legacy ' + legacy, 'Software Intern'
+                a, b = [self.post('/api/application', dict(company=company, title=title,
+                            requisition=req, status='submitted', submitted_at='2026-12-01T09:00+08:00'))['application']
+                        for req in ('LEG-A', 'LEG-B')]
+                msg = EmailMessage()
+                msg['Subject'] = 'Application received'
+                msg['From'] = 'legacy-desk@example.invalid'
+                msg['Message-ID'] = '<legacy-' + legacy + '@example.invalid>'
+                msg['Date'] = 'Tue, 22 Dec 2026 06:08:00 +0000'
+                msg.set_content(f'Company: {company}\nRole: {title}\nYour application was received.')
+                data = {'eml_base64': b64encode(msg.as_bytes()).decode()}
+                override = {'review_confirmed': True, 'status': 'waiting'}
+                preview = self.post('/api/notice/preview', data)
+                n = preview['notice']
+                self.post('/api/notice/apply', dict(token=preview['token'], application_id=a['id'], overrides=override))
+                # Emulate exactly both pre-identity history formats without schema change.
+                old_fp = n['legacy_fingerprint']
+                if legacy == 'dated-content':
+                    old_fp = sha256(json.dumps([old_fp, n['received_at']]).encode()).hexdigest()
+                with self.store.connect(True) as db:
+                    db.execute('UPDATE history SET fingerprint=? WHERE application_id=?', (old_fp, a['id']))
+                    db.execute('UPDATE applications SET last_notice_fingerprint=? WHERE id=?', (old_fp, a['id']))
+                before = self.get('/api/state')
+                again = self.post('/api/notice/preview', data)
+                self.assertTrue(self.post('/api/notice/apply', dict(token=again['token'],
+                    application_id=a['id'], overrides=override))['duplicate'])
+                for target in (dict(application_id=b['id']), dict(create=True)):
+                    again = self.post('/api/notice/preview', data)
+                    error = self.post('/api/notice/apply', dict(token=again['token'],
+                        **target, overrides=dict(override, requisition='LEG-C')), expect=400)
+                    self.assertIn('旧版', error['error'])
+                    self.assertEqual(self.get('/api/state'), before)
+                self.assertEqual(len(self.store.history(a['id'])), 1)
+                self.assertEqual(len(self.store.history(b['id'])), 0)
+
     def test_delivery_reports_only_record_confirmed_existing_history(self):
         company, title = 'Fictional Delivery Lab', 'Software Intern'
         a, b = [self.post('/api/application', dict(company=company, title=title,
