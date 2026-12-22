@@ -328,6 +328,42 @@ class NoticeTests(unittest.TestCase):
         n = self.parse('Your application was unsuccessful. If you wish to apply again, contact us.')
         self.assertEqual(n['status'], 'closed')
 
+    def test_wrapped_conditional_warning_does_not_cross_sentence_or_quote_boundaries(self):
+        warning = 'Your application will be unsuccessful if you do not submit your transcript by 2027-01-15 18:00 HKT.'
+        for fragment in (' if ', ' you do ', ' by '):
+            wrapped = warning.replace(fragment, '\n' + fragment.strip() + ' ', 1)
+            with self.subTest(wrapped=wrapped):
+                notice = self.parse(wrapped)
+                self.assertTrue(notice['requires_review'])
+                self.assertFalse(notice['has_explicit_status'])
+                self.assertFalse(notice['deadline'])
+                self.assertTrue(any('2027-01-15 18:00 HKT' in e['quote'] for e in notice['evidence']))
+        for boundary in ('.\n', '\n\n', '\n> quoted material\n'):
+            with self.subTest(boundary=boundary):
+                body = 'Your application will be unsuccessful' + boundary + 'If you wish to apply again, contact us.'
+                n = self.parse(body)
+                self.assertEqual(n['status'], 'closed')
+                msg = EmailMessage()
+                msg['Subject'] = 'Recruitment result'
+                msg.set_content(PREFIX + body)
+                eml = parse_eml_notice(parse_eml(msg.as_bytes()))
+                self.assertEqual(eml['status'], 'closed')
+                self.assertFalse(eml['requires_review'])
+        for boundary in ('</p><p>', '<blockquote>old message</blockquote>'):
+            msg = EmailMessage()
+            msg['Subject'] = 'Recruitment result'
+            msg.set_content('<div>Company: Example Labs</div><div>Role: Software Intern</div>'
+                '<div>Job ID: JR-123456</div><p>Your application will be unsuccessful'
+                + boundary + 'If you wish to apply again, contact us.</p>', subtype='html')
+            n = parse_eml_notice(parse_eml(msg.as_bytes()))
+            self.assertEqual(n['status'], 'closed')
+            self.assertFalse(n['requires_review'])
+        n = self.parse('Online assessment deadline 2027-01-15 18:00 HKT.\n'
+                       'Your application will be unsuccessful\nif you fail to complete it.')
+        self.assertEqual(n['status'], 'assessment')
+        self.assertEqual(n['deadline'], '2027-01-15T18:00+08:00')
+        self.assertFalse(n.get('requires_review'))
+
     def test_relative_date_without_anchor_and_business_days(self):
         rm = self.parse('Complete the online assessment within 48 hOurS.', None)
         self.assertFalse(rm['deadline'])
