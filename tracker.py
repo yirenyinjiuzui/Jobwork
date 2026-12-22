@@ -61,6 +61,40 @@ _NON_YEAR_FIRST_SLASH_DATE = re.compile(r'(?<![\w/])(?:0?[1-9]|[12]\d|3[01])/(?:
 _MULTIPLE_INTERVIEW_TIMES = '检测到多个可能的面试时间，请手动确认。'
 _MULTIPLE_DEADLINES = '检测到多个可能的截止时间，请手动确认。'
 _CANCELLATION_DATE_REVIEW = '通知同时提到面试取消和日期，无法确定是原场次还是新安排；请核对后手动确认，不会自动更改台账。'
+# A prospective rejection followed by its condition is not a decision.
+# Keep the boundary at this sentence so a subsequent definite rejection is
+# still detected, and keep ordinary assessment/interview deadlines intact.
+# Only a single soft line break may separate words. Paragraph breaks
+# and quote barriers are deliberately not whitespace in this expression.
+_CONDITIONAL_GAP = r'(?:[ \t]+|[ \t]*\n[ \t]*)'
+# Continuations may split the material name, deadline, date/time or zone.
+# A blank/quoted/HTML paragraph, sentence punctuation, or a separate
+# capitalized sentence or status/identity header remains a boundary.
+# Restrict cross-line continuation to likely words/numbers/date zones;
+# a distinct outcome must still be scanned as independent evidence.
+_CONDITIONAL_CONTINUATION = (
+    r'\n[ \t]*(?!\n|(?:company|employer|organization|organisation|role|position|job(?: title| id)?|'
+    r'requisition|vacancy|deadline|date|time|subject|from|to)\s*[:：#]|'
+    r'(?:your|the|this) application\s+(?:was|is|has been)\b|'
+    r'(?:unfortunately|regrettably)\b|thank you for applying\b|'
+    r'(?:your|the|this) interview\s+(?:was|is|has been)\b|'
+    r'we\s+(?:regret|are pleased|are sorry)\b|'
+    r'interview\s+(?:invitation|confirmation|confirmed|cancelled|rescheduled)\b|'
+    r'online\s+(?:assessment|test)\b|(?:assessment|test)\s+(?:invitation|deadline)\b)'
+    r'(?=(?-i:[a-z0-9]|[+-]\d|HKT\b|SGT\b|UTC\b|GMT\b|Z\b|'
+    r'Jan(?:uary)?\b|Feb(?:ruary)?\b|Mar(?:ch)?\b|Apr(?:il)?\b|May\b|Jun(?:e)?\b|'
+    r'Jul(?:y)?\b|Aug(?:ust)?\b|Sep(?:tember)?\b|Oct(?:ober)?\b|Nov(?:ember)?\b|Dec(?:ember)?\b))')
+_CONDITIONAL_REJECTION = re.compile(
+    rf'\b(?:(?:(?:your|the|this){_CONDITIONAL_GAP}application|you){_CONDITIONAL_GAP})?'
+    rf'(?:will|would|may|might|could){_CONDITIONAL_GAP}(?:'
+    rf'(?:become|be){_CONDITIONAL_GAP}unsuccessful|'
+    rf'not{_CONDITIONAL_GAP}(?:be{_CONDITIONAL_GAP})?(?:shortlisted|selected|progress(?:ed|ing)?)|'
+    rf'not{_CONDITIONAL_GAP}(?:be{_CONDITIONAL_GAP}moving|move|proceed|progress)|'
+    rf'be{_CONDITIONAL_GAP}(?:rejected|closed|withdrawn))'
+    r'\b[^.!。！？;；\n]{0,100}?(?:\n[ \t]*)?\b(?:if|unless)\b'
+    r'(?:[ \t]+|\n[ \t]*)'
+    rf'(?:[^.!。！？;；\n]|{_CONDITIONAL_CONTINUATION}){{1,400}}', re.I)
+_CONDITIONAL_REJECTION_REVIEW = '通知含条件性拒绝或补材料期限，并非已结束；请核实原文及实际截止，避免覆盖现有流程。'
 _NOT_OLD = re.compile(r'previous(?:ly)?|original(?:ly)?|formerly|old (?:time|date)|原定|原时间|原時間|旧时|舊時', re.I)
 _NEW = re.compile(r'rescheduled\s*(?:to|for)|new\s+(?:time|date|deadline)|updated\s+(?:time|date|deadline)|extended\s+to|改[为為到至]|新(?:时间|時間|日期|截止)|延期至|延長至|延长至|调整[至到为]|調整[至到為]', re.I)
 
@@ -102,6 +136,8 @@ def _strip_history(text):
     lines = []
     for line in text.replace('\r\n', '\n').replace('\r', '\n').splitlines():
         if line.lstrip().startswith('>'):
+            # Omitted quoted lines still separate adjacent author text.
+            lines.append('')
             continue
         if re.match(r'\s*(?:-{2,}\s*(?:original message|forwarded message|转发邮件|轉寄郵件|原始邮件)|On .{8,} wrote:|在.+写道[:：])', line, re.I):
             previous = '\n'.join(lines)
@@ -127,6 +163,7 @@ def _completed(text):
 
 
 def _status(text):
+    text = _CONDITIONAL_REJECTION.sub(' ', text)
     if re.search(r'(?:if|should you|如未|若未|如果|若通过|若通過|通过后|通過後|逾期)[^.!。\n]{0,100}', text, re.I):
         # Conditional warnings (e.g. noncompletion *will* result in withdrawal)
         # are not confirmed rejection evidence.
@@ -493,7 +530,8 @@ def parse_notice(text, received_at=None, source_url='', company='', title='', re
     notice = _parse_text(text, received_at, source_url, company, title, requisition)
     if not notice['completion'] and notice['status'] != 'assessment':
         return notice
-    parts = [{'source': '粘贴通知当前正文', 'text': _mail_scope(text)}]
+    parts = [{'source': '粘贴通知当前正文', 'text': _mail_scope(text),
+              'status_text': _mail_scope(text, keep_boundaries=True)}]
     parsed = _parse_notice_parts(parts, received_at, source_url, company, title, requisition,
                                  legacy_fingerprint=notice['fingerprint'])
     if notice['completion'] or (parsed['assessment_id'] and parsed['status'] == 'assessment'):
@@ -521,14 +559,15 @@ def _interview_date_mentions(text):
         previous = line.strip()
 
 
-def _parse_text(text, received_at=None, source_url='', company='', title='', requisition=''):
+def _parse_text(text, received_at=None, source_url='', company='', title='', requisition='', *, status_text=None):
     original = _clean(text)
     active = _strip_history(unicodedata.normalize('NFKC', original))
+    status_scope = active if status_text is None else _strip_history(status_text)
     received = _utc(received_at)
     warnings = []
     if _clean(received_at) and not received:
         warnings.append('无法识别收件时间，请使用带时区的 ISO 日期时间。')
-    status, explicit, confidence = _status(active)
+    status, explicit, confidence = _status(status_scope)
     identity = _identity(active, company, title, requisition)
     # Completion acknowledgments clear the test due date only when confirmed.
     completion = explicit and status == 'waiting' and _completed(active)
@@ -545,9 +584,14 @@ def _parse_text(text, received_at=None, source_url='', company='', title='', req
         or _MULTIPLE_INTERVIEW_TIMES in date_warnings
         or next(_interview_date_mentions(active), None) is not None)
     offer_date_conflict = status == 'offer' and _MULTIPLE_DEADLINES in date_warnings
+    conditional_matches = (list(_CONDITIONAL_REJECTION.finditer(status_scope))
+                           if status == 'waiting' and not completion else [])
+    conditional_review = bool(conditional_matches)
+    if conditional_review:
+        warnings.append(_CONDITIONAL_REJECTION_REVIEW)
     if cancellation_date_conflict:
         warnings.append(_CANCELLATION_DATE_REVIEW)
-    if cancellation_date_conflict or offer_date_conflict:
+    if cancellation_date_conflict or offer_date_conflict or conditional_review:
         status, explicit, confidence = 'waiting', False, 'low'
         dates = dict.fromkeys(dates, '')
         precisions = {}
@@ -559,10 +603,19 @@ def _parse_text(text, received_at=None, source_url='', company='', title='', req
     relative_key = (dates.get('deadline') or dates.get('interview_reply_by')) if _RELATIVE.search(active) else ''
     fp = sha256(json.dumps([_norm(active), _norm(identity['company']), _norm(identity['title']),
                             _qid(identity['requisition']), relative_key], ensure_ascii=False).encode('utf-8')).hexdigest()
+    evidence = []
+    if conditional_review:
+        for match in conditional_matches[:3]:
+            quote = ' '.join(_mail_scope(match.group(0)).split())
+            evidence.append({'source': '粘贴通知当前正文', 'field': '条件性结果',
+                             'value': quote, 'quote': quote})
+    if original:
+        evidence.append({'source': '粘贴通知当前正文', 'field': 'text',
+                         'value': '', 'quote': _mail_scope(original)[:800]})
     return {**identity, **dates, 'status': status, 'next_action': ('确认是否还有下一轮安排' if completion else '向招聘方确认是否重新安排面试' if cancelled else STATUS_ACTION[status]) if explicit else '',
-            'evidence':[{'source':'粘贴通知当前正文','field':'text','value':'','quote':_mail_scope(original)[:800]}] if original else [],
+            'evidence': evidence,
             'confidence': confidence, 'has_explicit_status': explicit, 'completion': completion,
-            **({'requires_review': True} if cancellation_date_conflict or offer_date_conflict else {}),
+            **({'requires_review': True} if cancellation_date_conflict or offer_date_conflict or conditional_review else {}),
             'interview_cancelled': cancelled,
             'rescheduled': bool(re.search(r'reschedul|改期|重新安排',active,re.I)),
             'sent_precision': 'date' if len(_clean(received_at))==10 else 'exact' if received else 'unknown',
@@ -580,7 +633,12 @@ class _EmailHTML(HTMLParser):
     def __init__(self):
         super().__init__(convert_charrefs=True)
         self.parts = []
+        self.status_parts = []
         self.stack = []
+
+    def _append(self, text):
+        self.parts.append(text)
+        self.status_parts.append(text)
 
     def handle_starttag(self, tag, attrs):
         attr = dict(attrs)
@@ -588,10 +646,13 @@ class _EmailHTML(HTMLParser):
                   or re.search(r'display\s*:\s*none|visibility\s*:\s*hidden', attr.get('style') or '', re.I)
                   or re.search(r'gmail_quote|yahoo_quoted', attr.get('class') or '', re.I))
         skip = bool(self.stack and self.stack[-1][1]) or tag in self.IGNORE or bool(hidden)
+        if skip and not (self.stack and self.stack[-1][1]) and (tag == 'blockquote' or
+                re.search(r'gmail_quote|yahoo_quoted', attr.get('class') or '', re.I)):
+            self.status_parts.append('\n\n')
         if not skip and tag in self.BLOCK:
-            self.parts.append('\n')
+            self._append('\n')
         if not skip and tag in {'td', 'th'}:
-            self.parts.append(' ')
+            self._append(' ')
         if tag not in self.VOID:
             self.stack.append((tag, skip))
 
@@ -607,17 +668,17 @@ class _EmailHTML(HTMLParser):
                 del self.stack[i:]
                 break
         if not (self.stack and self.stack[-1][1]) and tag in self.BLOCK:
-            self.parts.append('\n')
+            self._append('\n')
         if tag in {'td', 'th'}:
-            self.parts.append(' ')
+            self._append(' ')
 
     def handle_data(self, data):
         if not (self.stack and self.stack[-1][1]):
-            self.parts.append(re.sub(r'[\t\r\n ]+', ' ', data))
+            self._append(re.sub(r'[\t\r\n ]+', ' ', data))
 
 
-def _mail_scope(text):
-    """Only the current decision body; drop links, recommendations and history."""
+def _mail_scope(text, *, keep_boundaries=False):
+    """Only the current decision body; optionally retain status-only boundaries."""
     text = unicodedata.normalize('NFKC', str(text))
     lines = []
     for line in text.splitlines():
@@ -627,12 +688,14 @@ def _mail_scope(text):
                      r'--+\s*(?:original message|forwarded message|转发邮件|轉寄郵件|原始邮件|原始郵件)|^On .+ wrote:|^在.+写道', line):
             break
         if line.lstrip().startswith('>'):
+            if keep_boundaries:
+                lines.append('')
             continue
         # URL text and tracking parameters cannot supply identity or evidence.
         line = re.sub(r'(?:https?://|www\.)[^\s<>]+', ' [链接已省略] ', line, flags=re.I)
         line = re.sub(r'(?i)\b(?:utm_[a-z_]+|gclid|fbclid|gh_src|tracking_id|token)=[^\s<>]+', '[跟踪参数已省略]', line)
         lines.append(line.strip())
-    return '\n'.join(line for line in lines if line)
+    return '\n'.join(lines).strip() if keep_boundaries else '\n'.join(line for line in lines if line)
 
 
 _MAIL_LABELS = {
@@ -695,19 +758,23 @@ def parse_eml(raw: bytes):
             contents = body.get_content()
         except (LookupError, UnicodeError):
             contents = (body.get_payload(decode=True) or b'').decode('utf-8', errors='replace')
+        status_source = contents
         if kind == 'html':
             parser = _EmailHTML()
             parser.feed(contents)
             parser.close()
             contents = ''.join(parser.parts)
+            status_source = ''.join(parser.status_parts)
+        status_text = _mail_scope(status_source, keep_boundaries=True)
         contents = _mail_scope(contents)
-        if len(contents) > 150000:
+        if max(len(contents), len(status_text)) > 150000:
             raise ValueError('邮件正文过长，请截取当前通知正文后粘贴。')
         if contents:
-            bodies.append({'source': 'HTML 正文' if kind == 'html' else '纯文本正文', 'text': contents})
+            bodies.append({'source': 'HTML 正文' if kind == 'html' else '纯文本正文',
+                           'text': contents, 'status_text': status_text})
     # Compatibility text is only for display/legacy callers; reconciliation uses bodies.
     richest = max(bodies, key=lambda b: (sum(bool(v) for v in _mail_identity(b['text'])[0].values()),
-                                        _status(b['text'])[1], len(b['text'])), default={'text': ''})
+                                        _status(b.get('status_text', b['text']))[1], len(b['text'])), default={'text': ''})
     text = '\n'.join(filter(None, [subject, richest['text']]))
     # Only the top-level MIME report envelope is authoritative here. An
     # attached original/bounce in an ordinary employer message is not a report.
@@ -785,6 +852,7 @@ def _parse_notice_parts(parts, received_at, source_url, company, title, requisit
     evidence, reasons, candidates = [], list(review_reasons), []
     identities = {k: {} for k in _MAIL_LABELS}
     states = set()
+    conditional_evidence = []
     for part in parts:
         text = part['text']
         identity, quotes, conflicts = _mail_identity(text)
@@ -793,13 +861,30 @@ def _parse_notice_parts(parts, received_at, source_url, company, title, requisit
         for key, value in identity.items():
             if value:
                 identities[key][_norm(value)] = value
-        parsed = _parse_text(text, received_at=received_at)
+        status_text = part.get('status_text', text)
+        parsed = _parse_text(text, received_at=received_at, status_text=status_text)
         if _CANCELLATION_DATE_REVIEW in parsed['warnings']:
             reasons.append(_CANCELLATION_DATE_REVIEW)
         candidates.append(parsed)
         # Check sentences independently so one MIME representation cannot silently
         # win by the parser's status precedence. Generic footer has no status.
-        for line in re.split(r'\n|(?<=[.!。])\s+', text):
+        # Recognize a soft wrap only inside the prospective warning. Keep
+        # the original quote (including a wrapped deadline), then mask that
+        # span before the existing independent status-evidence scan. Do not
+        # join unrelated body paragraphs or MIME parts.
+        def mask_conditional(match):
+            start = status_text.rfind('\n', 0, match.start()) + 1
+            if re.match(r'^\s*(?:' + '|'.join(_MAIL_LABELS.values()) + r')\s*[:：#]', status_text[start:match.start()], re.I):
+                return match.group(0)
+            raw_quote = match.group(0).strip()
+            # Render a soft-wrapped sentence as one line in preview/history,
+            # retaining every word of the original conditional evidence.
+            quote = ' '.join(raw_quote.split())
+            conditional_evidence.append({'source': part['source'], 'field': '条件性结果',
+                'value': quote, 'quote': quote})
+            return '\n' * raw_quote.count('\n') or ' '
+        status_text = _CONDITIONAL_REJECTION.sub(mask_conditional, status_text)
+        for line in re.split(r'\n|(?<=[.!。])\s+', status_text):
             if re.match(r'^\s*(?:' + '|'.join(_MAIL_LABELS.values()) + r')\s*[:：#]', line, re.I):
                 continue
             status, explicit, _ = _status(line)
@@ -830,6 +915,12 @@ def _parse_notice_parts(parts, received_at, source_url, company, title, requisit
             or _norm(title_value) in {'intern', 'trainee', 'graduate', '实习生', '校招生'}
             or re.search(r'\sor\s|[/／]|或', title_value, re.I)):
         reasons.append('岗位名称为缩写、泛称或多个可能岗位，请人工确认')
+    if conditional_evidence and states <= {'waiting'}:
+        # A mere receipt plus a future risk must not be labelled as a
+        # completed rejection or as a routine wait; keep the original words
+        # (including a material deadline) available for review and history.
+        reasons.append(_CONDITIONAL_REJECTION_REVIEW)
+        evidence[:0] = conditional_evidence[:3]
     if not states:
         reasons.append('未识别到明确状态，请人工确认')
     status = next(iter(states)) if len(states) == 1 else 'waiting'
@@ -919,7 +1010,10 @@ def _parse_notice_parts(parts, received_at, source_url, company, title, requisit
     if reasons:
         notice.update(status='waiting', deadline='', interview_at='', interview_reply_by='', next_action='', completion=False, interview_cancelled=False)
         notice['date_precision'] = {}
-    notice['legacy_fingerprint'] = legacy_fingerprint or sha256(json.dumps([parts, identity, notice.get('deadline') or notice.get('interview_reply_by')], sort_keys=True, ensure_ascii=False).encode()).hexdigest()
+    # Keep the legacy fingerprint input exactly compatible with old
+    # content-only records; status layout is new parsing metadata only.
+    fingerprint_parts = [{'source': p['source'], 'text': p['text']} for p in parts]
+    notice['legacy_fingerprint'] = legacy_fingerprint or sha256(json.dumps([fingerprint_parts, identity, notice.get('deadline') or notice.get('interview_reply_by')], sort_keys=True, ensure_ascii=False).encode()).hexdigest()
     notice['fingerprint'] = sha256(json.dumps([notice['legacy_fingerprint'],notice.get('received_at','')]).encode()).hexdigest()
     return notice
 
