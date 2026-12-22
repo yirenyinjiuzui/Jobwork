@@ -720,23 +720,48 @@ def parse_eml(raw: bytes):
             'delivery_report': report_type if delivery_report else ''}
 
 
+def _plain_delivery_failure(parts):
+    """Require corroborating diagnostic fields in the scoped current body.
+
+    Sender/subject and the word "unsuccessful" alone do not establish a
+    delivery failure. A quoted history or attached message is not evidence.
+    """
+    for part in parts:
+        if part['source'] != '纯文本正文':
+            continue
+        text = part['text']
+        recipient = re.search(r'^Final-Recipient:[ \t]*rfc822;[ \t]*[^\s;]+@[^\s;]+$', text, re.I | re.M)
+        action = re.search(r'^Action:[ \t]*failed$', text, re.I | re.M)
+        status = re.search(r'^Status:[ \t]*5\.\d{1,3}\.\d{1,3}$', text, re.I | re.M)
+        failure = re.search(
+            r'^(?:Delivery was unsuccessful|Mail delivery failed|Delivery failed|'
+            r'Delivery to the following recipients failed|Delivery has failed to these recipients or groups|'
+            r"Your message (?:was not|wasn't) delivered)[.!:]?$", text, re.I | re.M)
+        if recipient and action and status and failure:
+            return {'source': part['source'], 'field': '投递状态报告',
+                    'value': '纯文本退信诊断',
+                    'quote': '；'.join(m[0][:150] for m in (failure, recipient, action, status))}
+    return None
+
+
 def parse_eml_notice(mail, received_at=None, source_url='', company='', title='', requisition=''):
     """Conservative MIME reconciliation with quoted, inert, scoped evidence."""
     parts = ([{'source': '邮件主题', 'text': mail['subject']}] if mail.get('subject') else []) + mail.get('bodies', [])
     unsent = mail.get('unsent', False)
     report = mail.get('delivery_report', '')
+    diagnostic = None if report else _plain_delivery_failure(parts)
     reasons = tuple(w for condition, w in ((unsent, _UNSENT_MAIL_WARNING),
-                    (report, _DELIVERY_REPORT_WARNING)) if condition)
+                    (report or diagnostic, _DELIVERY_REPORT_WARNING)) if condition)
     notice = _parse_notice_parts(parts, received_at or mail.get('received_at'), source_url, company, title, requisition,
                                  review_reasons=reasons)
-    if report:
+    if report or diagnostic:
         # Body wording describes mail delivery, not the hiring stage. Do not
         # offer contradictory status/assessment/date evidence or task controls.
         notice.update(assessment_relative=False, assessment_id='', assessment_completion=False, rescheduled=False)
-        notice['evidence'] = [{'source':'邮件 MIME 头','field':'投递状态报告',
+        notice['evidence'] = [diagnostic or {'source':'邮件 MIME 头','field':'投递状态报告',
                                'value':report,'quote':'multipart/report; report-type='+report}] + [
             e for e in notice['evidence'] if e['field'] in ('company', 'title', 'requisition')]
-    notice.update(is_eml=True, unsent=unsent, delivery_report=bool(report))
+    notice.update(is_eml=True, unsent=unsent, delivery_report=bool(report or diagnostic))
     return notice
 
 
