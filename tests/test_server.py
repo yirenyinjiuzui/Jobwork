@@ -819,6 +819,85 @@ class API(unittest.TestCase):
         self.assertIn(b, snapshot()[0])
         self.assertEqual((len(snapshot()[3]), len(snapshot()[4])), (len(cases)+1, 0))
 
+    def test_plain_text_delivery_failure_preserves_interview_and_todos(self):
+        company, title = 'Fictional Birch Lab', 'Software Intern'
+        a, b = [self.post('/api/application', dict(company=company, title=title,
+                requisition=req, status='interview', submitted_at='2026-12-01T09:00+08:00',
+                interview_at='2027-01-06T14:00+08:00',
+                interview_reply_by='2027-01-05T14:00+08:00'))['application']
+                for req in ('HK-301', 'HK-302')]
+        def mail(subject, body, sender='mailer-daemon@example.invalid', draft=False):
+            msg = EmailMessage()
+            msg['From'] = sender
+            msg['Subject'] = subject
+            msg['Date'] = 'Tue, 22 Dec 2026 06:08:00 +0000'
+            if draft:
+                msg['X-Unsent'] = '1'
+            msg.set_content(body + f'\nCompany: {company}\nRole: {title}\nJob ID: HK-301')
+            return {'eml_base64': b64encode(msg.as_bytes()).decode()}
+
+        def snapshot():
+            state = self.get('/api/state')
+            return (state['applications'], state['today'], state['notifications'],
+                    self.store.history(a['id']), self.store.history(b['id']))
+
+        subject = 'Delivery Status Notification (Failure)'
+        diagnostic = ('Final-Recipient: rfc822; hiring@example.invalid\n'
+                      'Action: failed\nStatus: 5.1.1')
+        initial = snapshot()
+        cases = [
+            mail(subject, 'Delivery was unsuccessful.\n' + diagnostic),
+            mail('Mail delivery failed', 'Delivery was unsuccessful.\n' + diagnostic,
+                 sender='postmaster@example.invalid'),
+        ]
+        for i, data in enumerate(cases):
+            before = snapshot()
+            preview = self.post('/api/notice/preview', data)
+            n = preview['notice']
+            self.assertTrue(n.get('delivery_report'), n)
+            self.assertTrue(n['requires_review'])
+            self.assertIsNone(preview['match']['match_id'])
+            self.assertFalse(n['has_explicit_status'])
+            self.assertEqual(n['requisition'], 'HK-301')
+            self.assertFalse(n['interview_at'] or n['interview_reply_by'] or n['next_action'])
+            self.assertTrue(any(e['field'] == '投递状态报告' and 'Action: failed' in e['quote']
+                                for e in n['evidence']))
+            self.assertEqual(snapshot(), before)
+            for payload in (dict(application_id=a['id']), dict(application_id=a['id'],
+                    overrides={'review_confirmed': True, 'status': 'closed'}),
+                    dict(create=True, overrides={'review_confirmed': True, 'status': 'waiting'})):
+                self.post('/api/notice/apply', dict(token=preview['token'], **payload), expect=400)
+            self.assertEqual(snapshot(), before)
+            result = self.post('/api/notice/apply', dict(token=preview['token'], application_id=a['id'],
+                               overrides={'review_confirmed': True}))
+            self.assertFalse(result['applied'])
+            self.assertEqual(result['application'], a)
+            after = snapshot()
+            self.assertEqual(after[:3], initial[:3])
+            self.assertEqual((len(after[3]), len(after[4])), (i+1, 0))
+            duplicate = self.post('/api/notice/preview', data)
+            result = self.post('/api/notice/apply', dict(token=duplicate['token'], application_id=a['id'],
+                               overrides={'review_confirmed': True}))
+            self.assertTrue(result['duplicate'])
+            self.assertEqual(snapshot(), after)
+
+        # The sender, generic status words, or a quoted previous delivery report
+        # must not be treated as proof that a genuine hiring decision is a bounce.
+        for data in (mail(subject, 'Your application was unsuccessful.'),
+                     mail('Application update', 'Your application was unsuccessful.\n'
+                          + '\n'.join('> ' + line for line in diagnostic.splitlines())),
+                     mail('Application update', 'Your application was unsuccessful.\nStatus: 5.1.1')):
+            n = self.post('/api/notice/preview', data)['notice']
+            self.assertFalse(n.get('delivery_report'))
+            self.assertEqual(n['status'], 'closed')
+        draft = self.post('/api/notice/preview', mail(subject, 'Delivery was unsuccessful.\n' + diagnostic, draft=True))
+        self.assertTrue(draft['notice']['unsent'])
+        self.post('/api/notice/apply', dict(token=draft['token'], application_id=a['id'],
+                  overrides={'review_confirmed': True}), expect=400)
+        self.assertEqual(snapshot()[:3], initial[:3])
+        self.assertEqual(len(snapshot()[3]), len(cases))
+        self.assertEqual(snapshot()[4], [])
+
     def test_eml_preview_preserves_estimate(self):
         prior=self.post('/api/application',dict(company='Example Hire',title='Analyst Intern',submitted_at='2026-11-01T10:00+08:00'))['application']
         msg=EmailMessage()
