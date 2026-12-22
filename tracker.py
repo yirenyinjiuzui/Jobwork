@@ -669,6 +669,7 @@ def _mail_identity(text):
 
 
 _UNSENT_MAIL_WARNING = '这封邮件标记为未发送，不能作为招聘方通知导入。请选择招聘方实际发来的邮件。'
+_DELIVERY_REPORT_WARNING = '这是邮件系统的投递状态报告（例如退信），不是招聘方的申请结果。请核对对应岗位，仅留存历史，不变更投递流程或日程。'
 
 
 def parse_eml(raw: bytes):
@@ -708,19 +709,34 @@ def parse_eml(raw: bytes):
     richest = max(bodies, key=lambda b: (sum(bool(v) for v in _mail_identity(b['text'])[0].values()),
                                         _status(b['text'])[1], len(b['text'])), default={'text': ''})
     text = '\n'.join(filter(None, [subject, richest['text']]))
+    # Only the top-level MIME report envelope is authoritative here. An
+    # attached original/bounce in an ordinary employer message is not a report.
+    report_type = str(msg.get_param('report-type', header='content-type') or '').lower()
+    delivery_report = msg.get_content_type() == 'multipart/report' and report_type in ('delivery-status', 'global-delivery-status')
     return {'text': text, 'bodies': bodies,
             'received_at': anchor.astimezone(HKT).isoformat(timespec='seconds') if anchor else '',
             'subject': subject, 'sender': sender, 'message_id': _clean(msg.get('Message-ID', '')),
-            'unsent': any(str(value).strip() == '1' for value in msg.get_all('X-Unsent', []))}
+            'unsent': any(str(value).strip() == '1' for value in msg.get_all('X-Unsent', [])),
+            'delivery_report': report_type if delivery_report else ''}
 
 
 def parse_eml_notice(mail, received_at=None, source_url='', company='', title='', requisition=''):
     """Conservative MIME reconciliation with quoted, inert, scoped evidence."""
     parts = ([{'source': '邮件主题', 'text': mail['subject']}] if mail.get('subject') else []) + mail.get('bodies', [])
     unsent = mail.get('unsent', False)
+    report = mail.get('delivery_report', '')
+    reasons = tuple(w for condition, w in ((unsent, _UNSENT_MAIL_WARNING),
+                    (report, _DELIVERY_REPORT_WARNING)) if condition)
     notice = _parse_notice_parts(parts, received_at or mail.get('received_at'), source_url, company, title, requisition,
-                                 review_reasons=(_UNSENT_MAIL_WARNING,) if unsent else ())
-    notice.update(is_eml=True, unsent=unsent)
+                                 review_reasons=reasons)
+    if report:
+        # Body wording describes mail delivery, not the hiring stage. Do not
+        # offer contradictory status/assessment/date evidence or task controls.
+        notice.update(assessment_relative=False, assessment_id='', assessment_completion=False, rescheduled=False)
+        notice['evidence'] = [{'source':'邮件 MIME 头','field':'投递状态报告',
+                               'value':report,'quote':'multipart/report; report-type='+report}] + [
+            e for e in notice['evidence'] if e['field'] in ('company', 'title', 'requisition')]
+    notice.update(is_eml=True, unsent=unsent, delivery_report=bool(report))
     return notice
 
 

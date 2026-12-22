@@ -1192,6 +1192,29 @@ function renderPreview({token,notice:n,match:m,retained_reply_deadlines:retained
     return node('section','details',heading,paragraph('请改用招聘方实际发来的邮件。台账未写入。','meta'));
   }
   const rows=state.applications||[];
+  if(n.delivery_report){
+    const heading=node('h3','','邮件投递状态报告（仅留存历史）');heading.tabIndex=-1;
+    const evidence=[n.company,n.title,n.requisition].filter(Boolean).join(' / ');
+    const target=field('review','target','关联已有投递',{kind:'select',required:true,full:true,
+      options:[['','请选择对应的已有投递'],...rows.map(a=>[String(a.id),noticeTargetLabel(a)])]});
+    const summary=paragraph('','meta');summary.id='review-selected-target';summary.setAttribute('role','status');
+    const select=target.querySelector('select');select.setAttribute('aria-describedby',summary.id);target.append(summary);
+    const updateSummary=()=>{const a=rows.find(x=>equalId(x.id,select.value));summary.hidden=!a;summary.textContent=a?'已选投递：'+noticeTargetLabel(a):'';};
+    select.addEventListener('input',updateSummary);select.addEventListener('change',updateSummary);updateSummary();
+    return node('section','details',heading,
+      paragraph('这是邮件系统的送达或退信报告，不是招聘结果。不会新建岗位、修改当前状态或日程。','meta'),
+      evidence?paragraph('识别到的岗位：'+evidence,'meta'):null,
+      n.warnings?.length?node('div','notice warn',n.warnings.join('\n')):null,
+      n.evidence?.length?details('判断证据（仅文本）',list(n.evidence.map(e=>row(paragraph(e.source+' / '+e.field+'：'+e.quote))))):null,
+      form(node('div','fields',target,
+        field('review','review_confirmed','已核对原邮件及所选岗位，仅留存历史',{kind:'checkbox',value:'yes',full:true})),
+        f=>{
+          if(!f.elements.target.value||!f.elements.review_confirmed.checked)throw new Error('请选择已有投递并勾选已复核。');
+          return mutate('/api/notice/apply',{token,application_id:f.elements.target.value,overrides:{review_confirmed:true}},
+            r=>r.duplicate?'该通知已导入过，没有重复写入。':'投递状态报告已留存，未变更当前投递或日程。',
+            r=>{currentEdit=r.application?.id||f.elements.target.value;});
+        },'确认仅留存历史'));
+  }
   const options=n.assessment_completion?[['','请选择对应的已有投递']]:[['','请选择对应岗位或新建'],['__new','新建投递记录']];
   options.push(...rows.map(a=>[String(a.id),noticeTargetLabel(a)]));
   const exact=rows.find(a=>equalId(a.id,m?.match_id));
