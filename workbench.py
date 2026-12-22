@@ -787,11 +787,32 @@ class Store:
             prior=None
             if old:
                 prior=db.execute('SELECT id FROM history WHERE application_id=? AND fingerprint=?',(id,notice['fingerprint'])).fetchone()
+                if not prior and notice.get('eml_legacy_fingerprint'):
+                    prior=db.execute('SELECT id FROM history WHERE application_id=? AND fingerprint=?',
+                        (id,notice['eml_legacy_fingerprint'])).fetchone()
                 if not prior and notice.get('legacy_fingerprint'):
                     prior=db.execute('SELECT id FROM history WHERE application_id=? AND fingerprint=? AND received_at=?',
                         (id,notice['legacy_fingerprint'],notice.get('received_at',''))).fetchone()
             if prior:
                 return {'application':old,'duplicate':True,'applied':False,'warnings':['同一通知已记录']}
+            # An exact previously imported EML must not be reassigned or
+            # create another application through the review controls. Keep the
+            # check in the write transaction: preview snapshots alone don't
+            # detect history-only imports that leave application rows unchanged.
+            if notice.get('is_eml') and notice.get('fingerprint'):
+                linked=db.execute('SELECT application_id FROM history WHERE fingerprint=? LIMIT 1',
+                    (notice['fingerprint'],)).fetchone()
+                if linked:
+                    raise ValueError('同一封邮件已关联已有投递，请查看原岗位的通知历史；不能重复关联或新建。')
+                # A pre-upgrade content hash records no original Message-ID.
+                # A match may be either the same message or an independent
+                # template receipt; do not claim certainty or silently write.
+                dated_legacy=notice.get('eml_legacy_fingerprint')
+                undated_legacy=notice.get('legacy_fingerprint')
+                if dated_legacy and db.execute(
+                        'SELECT id FROM history WHERE fingerprint=? OR (fingerprint=? AND received_at=?) LIMIT 1',
+                        (dated_legacy,undated_legacy,notice.get('received_at',''))).fetchone():
+                    raise ValueError('旧版通知历史缺少原邮件标识，可能已关联已有投递；请核对原岗位的通知历史，暂不能重复关联或新建。')
             compare_old=old
             if task_event and old and not base.get('review_only'):
                 compare_old={**old,'last_notice_at':task.get('notice_at','') if task else ''}
