@@ -350,7 +350,7 @@ class Handler(BaseHTTPRequestHandler):
                 'applications':[{'id':a['id'],'submitted_at':a.get('submitted_at','')} for a in applications
                     if normalized(a['company'])==normalized(notice['company'])]}
 
-            if mail and (match.get('ambiguous') or not match.get('match_id')):
+            if match.get('identity_conflict') or (mail and (match.get('ambiguous') or not match.get('match_id'))):
                 notice['requires_review']=True
                 notice['has_explicit_status']=False
                 notice['status']='waiting'

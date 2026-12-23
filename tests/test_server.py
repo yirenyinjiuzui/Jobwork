@@ -1791,6 +1791,66 @@ class API(unittest.TestCase):
         self.assertFalse(result['applied']);self.assertEqual(result['application'],a)
         self.assertEqual(self.get('/api/history?id='+str(a['id']))[0]['applied'],0)
 
+    def test_pasted_role_title_and_requisition_conflict_requires_review(self):
+        cases = (
+            ('reject-dual', 'Your application was unsuccessful.', True, False),
+            ('reject-solo', 'Your application was unsuccessful.', False, False),
+            ('interview', 'Interview invitation. Date/Time: 2027-01-25 10:00 HKT.', True, False),
+            ('assessment', 'Online assessment invitation. Complete by 2027-01-15 18:00 HKT.', True, False),
+            ('matching', 'Your application was unsuccessful.', True, True),
+            ('id-only', 'Your application was unsuccessful.', True, True),
+        )
+        for mode, body, dual, consistent in cases:
+            with self.subTest(mode=mode):
+                company = 'Fictional Role Identity ' + mode
+                def add(title, req):
+                    return self.post('/api/application', dict(company=company,title=title,
+                        requisition=req,status='interview',submitted_at='2026-12-01',
+                        interview_at='2027-01-20 15:00',interview_reply_by='2027-01-18 14:00'))['application']
+                a = add('Data Intern','ROLE-A') if dual else None
+                b = add('Software Intern','ROLE-B')
+                title = 'ＳＯＦＴＷＡＲＥ Intern' if mode == 'matching' else 'Data Intern'
+                text = f'Company: {company}\n' + (f'Role: {title}\n' if mode != 'id-only' else '')
+                data = dict(text=text+'Job ID: ROLE-B\n'+body, received_at='2026-12-22T12:00+08:00')
+                def snapshot():
+                    state=self.get('/api/state')
+                    return tuple(state[k] for k in ('applications','today','notifications'))
+                before=snapshot()
+                preview=self.post('/api/notice/preview',data)
+                self.assertEqual(snapshot(),before)
+                n=preview['notice']
+                if consistent:
+                    self.assertEqual(preview['match']['match_id'],b['id'])
+                    self.assertFalse(n.get('requires_review'))
+                    self.assertEqual(self.post('/api/notice/apply',dict(token=preview['token'],application_id=b['id']))['application']['status'],'closed')
+                    self.assertFalse(self.store.history(a['id']))
+                    continue
+                self.assertIsNone(preview['match']['match_id'])
+                self.assertTrue(preview['match']['ambiguous'])
+                self.assertTrue(n['requires_review'])
+                self.assertFalse(n['has_explicit_status'])
+                self.assertEqual(n['status'],'waiting')
+                for key in ('deadline','interview_at','interview_reply_by','next_action'):
+                    self.assertFalse(n[key])
+                self.assertIn('岗位名称冲突',str(n['warnings']))
+                self.assertIn('Data Intern',str(n['evidence']))
+                self.assertIn('ROLE-B',str(n['evidence']))
+                self.post('/api/notice/apply',dict(token=preview['token'],application_id=b['id']),expect=400)
+                self.assertEqual(snapshot(),before)
+                self.assertFalse(self.store.history(b['id']))
+                target=a or b
+                result=self.post('/api/notice/apply',dict(token=preview['token'],application_id=target['id'],overrides={'review_confirmed':True}))
+                self.assertFalse(result['applied'])
+                self.assertEqual(snapshot(),before)
+                reopened=Store(Path(self.folder.name)/'app.sqlite3')
+                self.assertEqual(len(reopened.history(target['id'])),1)
+                if a:
+                    self.assertFalse(reopened.history(b['id']))
+                again=self.post('/api/notice/preview',data)
+                self.assertTrue(self.post('/api/notice/apply',dict(token=again['token'],application_id=target['id'],overrides={'review_confirmed':True}))['duplicate'])
+                self.assertEqual(snapshot(),before)
+                self.assertEqual(len(reopened.history(target['id'])),1)
+
     def test_mime_unknown_role_under_known_employer_cannot_default_status(self):
         from test_mail_evidence import mail
         company='Fictional Unknown Role Employer'

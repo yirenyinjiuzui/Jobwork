@@ -1174,8 +1174,8 @@ def match_application(notice, applications):
     same_company = [a for a in applications if _norm(a.get('company')) == company]
     exact = [a for a in same_company if req and _qid(a.get('requisition')) == req]
     verify_history = notice.get('is_eml') or notice.get('assessment_completion')
-    if verify_history and exact and title and any(_norm(a.get('title')) != title for a in exact):
-        return {'match_id': None, 'matches': [], 'ambiguous': True, 'reason': '邮件编号与台账岗位名称冲突，必须人工复核'}
+    if exact and title and any(_norm(a.get('title')) != title for a in exact):
+        return {'match_id': None, 'matches': [], 'ambiguous': True, 'reason': '通知编号与台账岗位名称冲突，必须人工复核', 'identity_conflict': True}
     reason = '公司与岗位编号一致'
     if not exact and title:
         titled = [a for a in same_company if _norm(a.get('title')) == title]
