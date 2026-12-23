@@ -187,6 +187,12 @@ def _status(text):
     return 'waiting', False, 'low'
 
 
+# The legacy numeric fallback (also used for old fingerprints) and pasted
+# identity evidence share the same numeric value grammar.
+_LABELLED_NUMERIC_REQUISITION = r'(?:requisition(?:\s+(?:id|number|no\.?))?|job id|vacancy id)'
+_NUMERIC_REQUISITION_VALUE = r'(?:[A-Z]{1,8}[-_])?\d{3,}(?:[-_]\w+)?'
+
+
 def _identity(text, company, title, requisition):
     fields = {}
     labels = {
@@ -208,7 +214,7 @@ def _identity(text, company, title, requisition):
             inferred = ''
         fields['company'] = inferred
     if not fields['requisition']:
-        found = re.search(r'\b(?:requisition(?:\s+(?:id|number|no\.?))?|job id|vacancy id)\s*[:#：]?\s*((?:[A-Z]{1,8}[-_])?\d{3,}(?:[-_]\w+)?)\b', text, re.I)
+        found = re.search(r'\b' + _LABELLED_NUMERIC_REQUISITION + r'\s*[:#：]?\s*(' + _NUMERIC_REQUISITION_VALUE + r')\b', text, re.I)
         if not found:
             found = re.search(r'\b(JR[-_]\d{4,})\b', text, re.I)
         fields['requisition'] = _clean(found[1] if found else '')
@@ -528,13 +534,52 @@ def _date_candidates(text, status, received, *, offer_accept_only=False):
 def parse_notice(text, received_at=None, source_url='', company='', title='', requisition=''):
     """Return an editable notice preview with no side effects."""
     notice = _parse_text(text, received_at, source_url, company, title, requisition)
+    # For pasted ordinary messages, an optional manual recruitment number
+    # must not silently override a different number printed in the notice.
+    # Likewise, selecting the first of multiple explicit body IDs can send
+    # a rejection or schedule to the wrong application. Keep both as evidence
+    # without changing the historic pasted-notice fingerprint.
+    # Keep blank paragraphs and omitted quote lines as boundaries; collapsing
+    # them before joining a wrapped field could attach an unrelated number.
+    scope = _mail_scope(text, keep_boundaries=True)
+    hits = _pasted_requisition_hits(scope)
+    number_evidence = [{'field': 'requisition', 'source': '粘贴通知当前正文',
+                        'value': value, 'quote': quote[:250]} for value, quote in hits]
+    distinct_body = {_qid(value): value for value, _ in hits}
+    # Use the same evidence for selection and conflict detection. Keep the
+    # legacy fingerprint from _parse_text untouched for existing histories.
+    if not _clean(requisition):
+        if len(distinct_body) == 1:
+            notice['requisition'] = next(iter(distinct_body.values()))
+        elif not distinct_body:
+            bare = re.search(r'\b(JR[-_]\d{4,})\b', scope, re.I)
+            notice['requisition'] = _clean(bare[1] if bare else '')
+        else:
+            notice['requisition'] = ''
+    if _clean(requisition):
+        value = _mail_scope(requisition).replace('\n', ' ')[:150]
+        number_evidence.append({'field': 'requisition', 'source': '手动提供',
+                                'value': value, 'quote': value})
+    conflicting_numbers = len({_qid(e['value']) for e in number_evidence if _qid(e['value'])}) > 1
+    if conflicting_numbers and not notice['completion'] and notice['status'] != 'assessment':
+        notice['warnings'].append('粘贴通知中的岗位编号与其他正文或手动提供的编号冲突，请人工核对。')
+        notice['notes'] = '\n'.join(notice['warnings'])
+        # Repeated identical labels must not crowd out a conflicting ID.
+        distinct_numbers = {}
+        for item in number_evidence:
+            distinct_numbers.setdefault(_qid(item['value']), item)
+        notice['evidence'] = list(distinct_numbers.values())[:10] + notice['evidence']
+        notice.update(requires_review=True, has_explicit_status=False, confidence='low',
+                      status='waiting', requisition='', deadline='', interview_at='',
+                      interview_reply_by='', next_action='', date_precision={},
+                      completion=False, interview_cancelled=False)
     if not notice['completion'] and notice['status'] != 'assessment':
         return notice
     parts = [{'source': '粘贴通知当前正文', 'text': _mail_scope(text),
               'status_text': _mail_scope(text, keep_boundaries=True)}]
     parsed = _parse_notice_parts(parts, received_at, source_url, company, title, requisition,
                                  legacy_fingerprint=notice['fingerprint'])
-    if notice['completion'] or (parsed['assessment_id'] and parsed['status'] == 'assessment'):
+    if conflicting_numbers or notice['completion'] or (parsed['assessment_id'] and parsed['status'] == 'assessment'):
         return parsed
     return notice
 
@@ -705,11 +750,97 @@ _MAIL_LABELS = {
 }
 
 
-def _mail_identity(text):
+def _pasted_requisition_hits(text):
+    """Recognize explicit fields once for selection and review.
+
+    Numeric labels may be separated from their value by one line break, but
+    not by a blank paragraph or an omitted quote. Only a complete adjacent
+    numeric token (or delimited structured ID) is joined, not prose.
+    """
+    # Restore explicit compound labels broken by copy/paste, e.g.
+    # "Requisition\nNumber: 12345". Only join a known prefix and an exact
+    # allowed adjacent suffix; blank/omitted quote lines and redacted
+    # links remain in place. Keep the original two lines for evidence.
+    split_labels = {
+        'requisition': r'id|number|no\.?',
+        'job': r'id|reference|no\.?',
+        'vacancy': r'id|number',
+    }
+    source_lines = text.splitlines()
+    lines, quotes = [], []
+    index = 0
+    while index < len(source_lines):
+        line = source_lines[index].strip()
+        tail = split_labels.get(line.casefold())
+        following = source_lines[index + 1].strip() if index + 1 < len(source_lines) else ''
+        if tail and re.match(r'^(?:' + tail + r')(?=$|[ \t:#：])', following, re.I):
+            lines.append(line + ' ' + following)
+            quotes.append(line + '\n' + following)
+            index += 2
+        else:
+            lines.append(line)
+            quotes.append(line)
+            index += 1
+    label = _MAIL_LABELS['requisition']
+    complete_label = re.compile(r'^(?:' + label + r')$', re.I)
+    # The colon/hash can also wrap to the next line. Do not reassemble
+    # across a blank line, and do not interpret a free-standing separator
+    # unless it immediately follows a recognized complete label.
+    folded, folded_quotes = [], []
+    index = 0
+    while index < len(lines):
+        if (complete_label.fullmatch(lines[index]) and index + 1 < len(lines)
+                and re.match(r'^[:#：]', lines[index + 1])):
+            folded.append(lines[index] + lines[index + 1])
+            folded_quotes.append(quotes[index] + '\n' + quotes[index + 1])
+            index += 2
+        else:
+            folded.append(lines[index])
+            folded_quotes.append(quotes[index])
+            index += 1
+    lines, quotes = folded, folded_quotes
+    hits = []
+    inline = re.compile(r'^(?:' + label + r')[ \t]*[:#：][ \t]*(.{1,150})$', re.I)
+    wrapped = re.compile(r'^(?:' + _LABELLED_NUMERIC_REQUISITION + r')[ \t]*$', re.I)
+    wrapped_explicit = re.compile(r'^(?:' + label + r')[ \t]*[:#：]$', re.I)
+    # An explicit delimiter also permits an opaque structured alphanumeric
+    # ID, as before; do not join arbitrary prose after an empty label.
+    opaque_id = re.compile(r'(?=[A-Za-z0-9_-]*[0-9_-])[A-Za-z0-9][A-Za-z0-9_-]{0,149}')
+    numeric = re.compile(r'(' + _NUMERIC_REQUISITION_VALUE + r')[.。]?', re.I)
+    # Retain the old same-line numeric fallback for a labelled number in
+    # prose, but never let it cross lines or ignore a conflicting occurrence.
+    labelled_numeric = re.compile(r'\b' + _LABELLED_NUMERIC_REQUISITION +
+        r'[ \t]*[:#：]?[ \t]*(' + _NUMERIC_REQUISITION_VALUE + r')\b', re.I)
+    for index, line in enumerate(lines):
+        line = line.strip()
+        if not line:
+            continue
+        explicit = inline.fullmatch(line)
+        if explicit:
+            value = explicit[1].strip()
+            if value and '[链接已省略]' not in value and '[跟踪参数已省略]' not in value:
+                match = numeric.fullmatch(value)
+                hits.append((match[1] if match else value, quotes[index]))
+            continue
+        explicit_wrap = wrapped_explicit.fullmatch(line)
+        if (explicit_wrap or wrapped.fullmatch(line)) and index + 1 < len(lines):
+            value = lines[index + 1].strip()
+            match = numeric.fullmatch(value)
+            if match or (explicit_wrap and opaque_id.fullmatch(value)):
+                hits.append((match[1] if match else value, quotes[index] + '\n' + value))
+            continue
+        for match in labelled_numeric.finditer(line):
+            hits.append((match[1], quotes[index] if quotes[index] != line else match[0]))
+    return hits
+
+
+def _mail_identity(text, *, pasted=False, identity_text=None):
     fields, evidence, conflicts = {}, [], []
     for field, label in _MAIL_LABELS.items():
         hits = [(m[1].strip(), m[0].strip()) for m in re.finditer(
             r'^\s*(?:' + label + r')\s*[:：#]\s*([^\n]{1,150})$', text, re.I | re.M)]
+        if pasted and field == 'requisition':
+            hits = _pasted_requisition_hits(identity_text if identity_text is not None else text)
         # A narrative title must explicitly describe this application, not a bare ID.
         if not hits and field == 'title':
             for m in re.finditer(r'(?:your application for (?:the )?(?:(?:position|role) of )?|'
@@ -855,7 +986,8 @@ def _parse_notice_parts(parts, received_at, source_url, company, title, requisit
     conditional_evidence = []
     for part in parts:
         text = part['text']
-        identity, quotes, conflicts = _mail_identity(text)
+        identity, quotes, conflicts = _mail_identity(
+            text, pasted=legacy_fingerprint is not None, identity_text=part.get('status_text'))
         reasons.extend(conflicts)
         evidence.extend({**q, 'source': part['source']} for q in quotes)
         for key, value in identity.items():
