@@ -573,14 +573,42 @@ def parse_notice(text, received_at=None, source_url='', company='', title='', re
                       status='waiting', requisition='', deadline='', interview_at='',
                       interview_reply_by='', next_action='', date_precision={},
                       completion=False, interview_cancelled=False)
-    if not notice['completion'] and notice['status'] != 'assessment':
-        return notice
-    parts = [{'source': '粘贴通知当前正文', 'text': _mail_scope(text),
-              'status_text': _mail_scope(text, keep_boundaries=True)}]
-    parsed = _parse_notice_parts(parts, received_at, source_url, company, title, requisition,
-                                 legacy_fingerprint=notice['fingerprint'])
-    if conflicting_numbers or notice['completion'] or (parsed['assessment_id'] and parsed['status'] == 'assessment'):
-        return parsed
+    if notice['completion'] or notice['status'] == 'assessment':
+        parts = [{'source': '粘贴通知当前正文', 'text': _mail_scope(text),
+                  'status_text': scope}]
+        parsed = _parse_notice_parts(parts, received_at, source_url, company, title, requisition,
+                                     legacy_fingerprint=notice['fingerprint'])
+        if conflicting_numbers or notice['completion'] or (parsed['assessment_id'] and parsed['status'] == 'assessment'):
+            notice = parsed
+
+    # The legacy parser gives manual fields and the first body label priority.
+    # Keep all distinct explicit current-body titles as independent evidence,
+    # so neither priority can hide a contradictory role. The scoped body
+    # excludes old quotes and suggested jobs; the legacy fingerprint is not
+    # recomputed. Do not treat ordinary narrative or links as extra titles.
+    title_evidence = {}
+    label = r'(?:' + _MAIL_LABELS['title'] + r'|job)'
+    for line in scope.splitlines():
+        hit = re.fullmatch(label + r'\s*[:：#]\s*([^\n]{1,150})', line, re.I)
+        if hit and '[链接已省略]' not in hit[1] and _norm(hit[1]):
+            value = _clean(hit[1])
+            title_evidence.setdefault(_norm(value), {'field': 'title',
+                'source': '粘贴通知当前正文', 'value': value, 'quote': line[:250]})
+    if _clean(title):
+        value = _mail_scope(title).replace('\n', ' ')[:150]
+        if _norm(value):
+            title_evidence.setdefault(_norm(value), {'field': 'title',
+                'source': '手动提供', 'value': value, 'quote': value})
+    if len(title_evidence) > 1:
+        warning = '粘贴通知中存在岗位名称冲突（当前正文或手动提供），请人工核对。'
+        notice['warnings'] = list(dict.fromkeys(notice['warnings'] + [warning]))
+        notice['notes'] = '\n'.join(notice['warnings'])
+        notice['evidence'] = list(title_evidence.values())[:10] + notice['evidence']
+        notice.update(requires_review=True, has_explicit_status=False, confidence='low',
+                      status='waiting', deadline='', interview_at='', interview_reply_by='',
+                      next_action='', date_precision={}, completion=False,
+                      interview_cancelled=False, assessment_relative=False,
+                      assessment_completion=False)
     return notice
 
 

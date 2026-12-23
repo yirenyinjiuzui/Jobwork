@@ -1862,5 +1862,87 @@ class API(unittest.TestCase):
         self.assertIsNone(preview['match']['match_id'])
         self.post('/api/notice/apply',dict(token=preview['token'],application_id=a['id']),expect=400)
 
+# A dedicated fictional database prevents the matrix from growing the shared
+# API fixture and slowing unrelated state-read regression cases.
+class PastedRoleEvidenceAPI(unittest.TestCase):
+    setUpClass = classmethod(API.setUpClass.__func__)
+    tearDownClass = classmethod(API.tearDownClass.__func__)
+    get = API.get
+    post = API.post
+
+    def test_pasted_all_current_role_titles_must_agree(self):
+        labels = ('Role', 'Job Title', 'Position', '岗位名称')
+        messages = ('Your application was unsuccessful.',
+                    'Interview invitation. Date/Time: 2027-01-25 10:00 HKT.',
+                    'Online assessment invitation. Complete by 2027-01-15 18:00 HKT.')
+        cases = [(label, message, mode) for label in labels for message in messages
+                 for mode in ('manual', 'matching-first', 'contradictory-first')]
+        cases += [('Role', messages[0], mode) for mode in
+                  ('same-duplicate', 'fullwidth', 'quoted', 'recommended', 'id-only', 'manual-only')]
+        for index, (label, message, mode) in enumerate(cases):
+            with self.subTest(label=label, message=message, mode=mode):
+                company = f'Fictional All Role Identity {index}'
+                def add(title, req):
+                    return self.post('/api/application', dict(company=company, title=title,
+                        requisition=req,status='interview',submitted_at='2026-12-01',
+                        interview_at='2027-01-20 15:00',interview_reply_by='2027-01-18 14:00'))['application']
+                a = add('Data Intern','ROLE-A') if mode == 'manual' else None
+                b = add('Software Intern','ROLE-B')
+                matching, different = f'{label}: Software Intern', f'{label}: Data Intern'
+                rows = {'manual':[different], 'matching-first':[matching,different],
+                        'contradictory-first':[different,matching], 'same-duplicate':[matching,matching],
+                        'fullwidth':[matching,f'{label}: ＳＯＦＴＷＡＲＥ Intern'],
+                        'quoted':[matching], 'recommended':[matching],
+                        'id-only':[], 'manual-only':[]}[mode]
+                text = '\n'.join([f'Company: {company}', *rows, 'Job ID: ROLE-B', message])
+                if mode == 'quoted':
+                    text += '\n> Role: Data Intern'
+                if mode == 'recommended':
+                    text += '\nRecommended jobs\nRole: Data Intern'
+                data = dict(text=text,received_at='2026-12-22T12:00+08:00')
+                if mode in ('manual','manual-only','fullwidth'):
+                    data['title'] = 'ＳＯＦＴＷＡＲＥ Intern' if mode == 'fullwidth' else 'Software Intern'
+                def snapshot():
+                    state = self.get('/api/state')
+                    return tuple(state[k] for k in ('applications','today','notifications'))
+                before = snapshot()
+                preview=self.post('/api/notice/preview',data)
+                self.assertEqual(snapshot(),before)
+                n=preview['notice']
+                if mode not in ('manual','matching-first','contradictory-first'):
+                    self.assertEqual(preview['match']['match_id'],b['id'])
+                    self.assertFalse(n.get('requires_review'))
+                    self.assertEqual(self.post('/api/notice/apply',dict(token=preview['token'],application_id=b['id']))['application']['status'],'closed')
+                    continue
+                self.assertIsNone(preview['match']['match_id'])
+                self.assertTrue(preview['match']['ambiguous'])
+                self.assertTrue(n.get('requires_review'))
+                self.assertFalse(n['has_explicit_status'])
+                self.assertEqual(n['status'],'waiting')
+                for key in ('deadline','interview_at','interview_reply_by','next_action'):
+                    self.assertFalse(n[key])
+                self.assertIn('岗位名称冲突',str(n['warnings']))
+                self.assertIn('Data Intern',str(n['evidence']))
+                self.assertIn('Software Intern',str(n['evidence']))
+                self.assertIn('ROLE-B',str(n['evidence']))
+                self.post('/api/notice/apply',dict(token=preview['token'],application_id=b['id']),expect=400)
+                self.assertEqual(snapshot(),before)
+                self.assertFalse(self.store.history(b['id']))
+                target=a or b
+                confirmed=self.post('/api/notice/apply',dict(token=preview['token'],application_id=target['id'],
+                    overrides={'review_confirmed':True}))
+                self.assertFalse(confirmed['applied'])
+                self.assertEqual(snapshot(),before)
+                reopened=Store(Path(self.folder.name)/'app.sqlite3')
+                self.assertEqual(len(reopened.history(target['id'])),1)
+                if a:
+                    self.assertFalse(reopened.history(b['id']))
+                again=self.post('/api/notice/preview',data)
+                self.assertTrue(self.post('/api/notice/apply',dict(token=again['token'],application_id=target['id'],
+                    overrides={'review_confirmed':True}))['duplicate'])
+                self.assertEqual(snapshot(),before)
+                self.assertEqual(len(reopened.history(target['id'])),1)
+
+
 if __name__=='__main__':
     unittest.main()
