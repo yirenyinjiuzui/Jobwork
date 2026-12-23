@@ -187,14 +187,10 @@ def _status(text):
     return 'waiting', False, 'low'
 
 
-# The legacy numeric fallback and pasted conflict detection use the same
-# labelled number syntax. Bare JR references remain a separate legacy guess,
-# never conflict evidence.
+# The legacy numeric fallback (also used for old fingerprints) and pasted
+# identity evidence share the same numeric value grammar.
 _LABELLED_NUMERIC_REQUISITION = r'(?:requisition(?:\s+(?:id|number|no\.?))?|job id|vacancy id)'
 _NUMERIC_REQUISITION_VALUE = r'(?:[A-Z]{1,8}[-_])?\d{3,}(?:[-_]\w+)?'
-_UNPUNCTUATED_REQUISITION = re.compile(
-    r'^\s*' + _LABELLED_NUMERIC_REQUISITION + r'[ \t]+(' + _NUMERIC_REQUISITION_VALUE + r')[ \t]*$',
-    re.I | re.M)
 
 
 def _identity(text, company, title, requisition):
@@ -543,10 +539,23 @@ def parse_notice(text, received_at=None, source_url='', company='', title='', re
     # Likewise, selecting the first of multiple explicit body IDs can send
     # a rejection or schedule to the wrong application. Keep both as evidence
     # without changing the historic pasted-notice fingerprint.
-    scope = _mail_scope(text)
-    _, identity_evidence, _ = _mail_identity(scope, pasted=True)
-    number_evidence = [{**e, 'source': '粘贴通知当前正文'} for e in identity_evidence
-                       if e['field'] == 'requisition']
+    # Keep blank paragraphs and omitted quote lines as boundaries; collapsing
+    # them before joining a wrapped field could attach an unrelated number.
+    scope = _mail_scope(text, keep_boundaries=True)
+    hits = _pasted_requisition_hits(scope)
+    number_evidence = [{'field': 'requisition', 'source': '粘贴通知当前正文',
+                        'value': value, 'quote': quote[:250]} for value, quote in hits]
+    distinct_body = {_qid(value): value for value, _ in hits}
+    # Use the same evidence for selection and conflict detection. Keep the
+    # legacy fingerprint from _parse_text untouched for existing histories.
+    if not _clean(requisition):
+        if len(distinct_body) == 1:
+            notice['requisition'] = next(iter(distinct_body.values()))
+        elif not distinct_body:
+            bare = re.search(r'\b(JR[-_]\d{4,})\b', scope, re.I)
+            notice['requisition'] = _clean(bare[1] if bare else '')
+        else:
+            notice['requisition'] = ''
     if _clean(requisition):
         value = _mail_scope(requisition).replace('\n', ' ')[:150]
         number_evidence.append({'field': 'requisition', 'source': '手动提供',
@@ -741,13 +750,57 @@ _MAIL_LABELS = {
 }
 
 
-def _mail_identity(text, *, pasted=False):
+def _pasted_requisition_hits(text):
+    """Recognize explicit fields once for selection and review.
+
+    Numeric labels may be separated from their value by one line break, but
+    not by a blank paragraph or an omitted quote. Only a complete adjacent
+    numeric token (or delimited structured ID) is joined, not prose.
+    """
+    lines = text.splitlines()
+    hits = []
+    label = _MAIL_LABELS['requisition']
+    inline = re.compile(r'^(?:' + label + r')[ \t]*[:#：][ \t]*(.{1,150})$', re.I)
+    wrapped = re.compile(r'^(?:' + _LABELLED_NUMERIC_REQUISITION + r')[ \t]*$', re.I)
+    wrapped_explicit = re.compile(r'^(?:' + label + r')[ \t]*[:#：]$', re.I)
+    # An explicit delimiter also permits an opaque structured alphanumeric
+    # ID, as before; do not join arbitrary prose after an empty label.
+    opaque_id = re.compile(r'(?=[A-Za-z0-9_-]*[0-9_-])[A-Za-z0-9][A-Za-z0-9_-]{0,149}')
+    numeric = re.compile(r'(' + _NUMERIC_REQUISITION_VALUE + r')[.。]?', re.I)
+    # Retain the old same-line numeric fallback for a labelled number in
+    # prose, but never let it cross lines or ignore a conflicting occurrence.
+    labelled_numeric = re.compile(r'\b' + _LABELLED_NUMERIC_REQUISITION +
+        r'[ \t]*[:#：]?[ \t]*(' + _NUMERIC_REQUISITION_VALUE + r')\b', re.I)
+    for index, line in enumerate(lines):
+        line = line.strip()
+        if not line:
+            continue
+        explicit = inline.fullmatch(line)
+        if explicit:
+            value = explicit[1].strip()
+            if value and '[链接已省略]' not in value and '[跟踪参数已省略]' not in value:
+                match = numeric.fullmatch(value)
+                hits.append((match[1] if match else value, line))
+            continue
+        explicit_wrap = wrapped_explicit.fullmatch(line)
+        if (explicit_wrap or wrapped.fullmatch(line)) and index + 1 < len(lines):
+            value = lines[index + 1].strip()
+            match = numeric.fullmatch(value)
+            if match or (explicit_wrap and opaque_id.fullmatch(value)):
+                hits.append((match[1] if match else value, line + '\n' + value))
+            continue
+        for match in labelled_numeric.finditer(line):
+            hits.append((match[1], match[0]))
+    return hits
+
+
+def _mail_identity(text, *, pasted=False, identity_text=None):
     fields, evidence, conflicts = {}, [], []
     for field, label in _MAIL_LABELS.items():
         hits = [(m[1].strip(), m[0].strip()) for m in re.finditer(
             r'^\s*(?:' + label + r')\s*[:：#]\s*([^\n]{1,150})$', text, re.I | re.M)]
         if pasted and field == 'requisition':
-            hits.extend((m[1], m[0].strip()) for m in _UNPUNCTUATED_REQUISITION.finditer(text))
+            hits = _pasted_requisition_hits(identity_text if identity_text is not None else text)
         # A narrative title must explicitly describe this application, not a bare ID.
         if not hits and field == 'title':
             for m in re.finditer(r'(?:your application for (?:the )?(?:(?:position|role) of )?|'
@@ -893,7 +946,8 @@ def _parse_notice_parts(parts, received_at, source_url, company, title, requisit
     conditional_evidence = []
     for part in parts:
         text = part['text']
-        identity, quotes, conflicts = _mail_identity(text, pasted=legacy_fingerprint is not None)
+        identity, quotes, conflicts = _mail_identity(
+            text, pasted=legacy_fingerprint is not None, identity_text=part.get('status_text'))
         reasons.extend(conflicts)
         evidence.extend({**q, 'source': part['source']} for q in quotes)
         for key, value in identity.items():

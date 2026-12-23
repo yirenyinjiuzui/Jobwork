@@ -959,6 +959,105 @@ class API(unittest.TestCase):
                 self.assertEqual(len(reopened.history(a['id'])), 1)
                 self.assertFalse(reopened.history(b['id']))
 
+    def test_pasted_wrapped_and_punctuated_recruitment_fields(self):
+        cases = [(f'{label!r}/{gap!r}/{end!r}', label + gap + '12345' + end, '', False)
+                 for label in ('Job ID', 'Vacancy ID', 'Requisition Number')
+                 for gap in (' ', '\t', '\n', ':\n')
+                 for end in ('', '.', '。')]
+        cases += [
+            ('mixed body', 'Job ID: 12345\nJob ID\n67890', '', False),
+            ('both split', 'Job ID\n12345\nJob ID\n67890', '', False),
+            ('punctuated pair', 'Job ID: 12345.\nJob ID 67890。', '', False),
+            ('assessment', 'Job ID\n12345', '67890', True),
+            ('assessment dual', 'Job ID: 12345\nJob ID\n67890', '', True),
+        ]
+        for index, (mode, field, override, assessment) in enumerate(cases):
+            with self.subTest(mode=mode):
+                company, title = f'Fictional Wrapped Requisition {index}', 'Software Intern'
+                a, b = [self.post('/api/application', dict(company=company, title=title,
+                    requisition=req, status='interview', submitted_at='2026-12-01',
+                    interview_at='2027-01-20 15:00', interview_reply_by='2027-01-18 14:00'))['application']
+                    for req in ('12345', '67890')]
+                outcome = ('Online assessment invitation. Complete by 2027-01-15 18:00 HKT.'
+                           if assessment else 'Your application was unsuccessful.')
+                data = dict(text=f'Company: {company}\nRole: {title}\n{field}\n{outcome}',
+                            received_at='2026-12-22T12:00+08:00')
+                def snapshot():
+                    state = self.get('/api/state')
+                    return tuple(state[k] for k in ('applications', 'today', 'notifications'))
+                before = snapshot()
+                if index < 36:
+                    single = self.post('/api/notice/preview', data)
+                    self.assertEqual(single['match']['match_id'], a['id'])
+                    self.assertFalse(single['notice'].get('requires_review', False))
+                    self.assertEqual(single['notice']['requisition'], '12345')
+                    data['requisition'] = '67890'
+                elif override:
+                    data['requisition'] = override
+                p = self.post('/api/notice/preview', data)
+                self.assertEqual(snapshot(), before)
+                self.assertIsNone(p['match']['match_id'])
+                self.assertTrue(p['notice'].get('requires_review', False))
+                self.assertFalse(p['notice']['has_explicit_status'])
+                self.assertEqual(p['notice']['status'], 'waiting')
+                for k in ('interview_at', 'interview_reply_by', 'deadline', 'next_action'):
+                    self.assertFalse(p['notice'][k])
+                ids = {e['value'] for e in p['notice']['evidence'] if e['field'] == 'requisition'}
+                self.assertEqual(ids, {'12345', '67890'})
+                self.post('/api/notice/apply', dict(token=p['token'], application_id=b['id']), expect=400)
+                self.assertEqual(snapshot(), before)
+                self.assertFalse(self.store.history(a['id']))
+                self.assertFalse(self.store.history(b['id']))
+                confirmed = self.post('/api/notice/apply', dict(token=p['token'], application_id=a['id'],
+                    overrides={'review_confirmed': True}))
+                self.assertFalse(confirmed['applied'])
+                self.assertEqual(snapshot(), before)
+                again = self.post('/api/notice/preview', data)
+                self.assertTrue(self.post('/api/notice/apply', dict(token=again['token'], application_id=a['id'],
+                    overrides={'review_confirmed': True}))['duplicate'])
+                reopened = Store(Path(self.folder.name)/'app.sqlite3')
+                self.assertEqual(len(reopened.history(a['id'])), 1)
+                self.assertFalse(reopened.history(b['id']))
+                self.assertEqual([x for x in reopened.state()['applications'] if x['id'] in (a['id'], b['id'])],
+                                 [x for x in before[0] if x['id'] in (a['id'], b['id'])])
+
+        # Do not combine a standalone label with unrelated digits in a new
+        # paragraph, after a quote, or inside a redacted URL / recommendation.
+        for idx, line in enumerate(('Job ID\n\n67890', 'Job ID:\n\n67890',
+                     'Job ID\n> obsolete quoted line\n67890',
+                     'Job ID:\n> obsolete quoted line\n67890',
+                     'Job ID https://example.invalid/job/67890',
+                     '> Job ID\n> 67890', 'Recommended jobs\nJob ID\n67890',
+                     'Job ID\nUnrelated reference 67890')):
+            with self.subTest(boundary=line):
+                company = 'Fictional Requisition Boundary ' + str(idx)
+                a, b = [self.post('/api/application', dict(company=company, title='Software Intern',
+                         requisition=req, status='interview', submitted_at='2026-12-01'))['application']
+                        for req in ('12345', '67890')]
+                body = f'Company: {company}\nRole: Software Intern\nJob ID\n１２３４５。\nYour application was unsuccessful.\n{line}'
+                p = self.post('/api/notice/preview', dict(text=body, requisition='１２３４５',
+                    received_at='2026-12-22T12:00+08:00'))
+                self.assertFalse(p['notice'].get('requires_review', False))
+                self.assertEqual(p['match']['match_id'], a['id'])
+                self.assertEqual(p['notice']['requisition'], '１２３４５')
+                self.assertFalse(self.store.history(b['id']))
+                solo = self.post('/api/notice/preview', dict(text=body, received_at='2026-12-22T12:00+08:00'))
+                self.assertEqual(solo['match']['match_id'], a['id'])
+                self.assertFalse(solo['notice'].get('requires_review', False))
+
+        for gap in ('\n\n', ':\n\n', '\n> quoted history\n'):
+            with self.subTest(no_adjacent_value=gap):
+                company = 'Fictional Missing Value ' + repr(gap)
+                a, b = [self.post('/api/application', dict(company=company, title='Software Intern',
+                    requisition=req, status='interview', submitted_at='2026-12-01'))['application']
+                    for req in ('12345', '67890')]
+                body = f'Company: {company}\nRole: Software Intern\nJob ID{gap}67890\nYour application was unsuccessful.'
+                p = self.post('/api/notice/preview', dict(text=body, received_at='2026-12-22T12:00+08:00'))
+                self.assertFalse(p['notice']['requisition'])
+                self.assertIsNone(p['match']['match_id'])
+                self.assertFalse(self.store.history(a['id']))
+                self.assertFalse(self.store.history(b['id']))
+
     def test_reimported_eml_cannot_be_assigned_to_a_second_application(self):
         for mode in ('other', 'create', 'history-only'):
             with self.subTest(mode=mode):
