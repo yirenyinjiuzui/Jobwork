@@ -219,11 +219,15 @@ def _identity(text, company, title, requisition):
             found = re.search(r'\b(JR[-_]\d{4,})\b', text, re.I)
         fields['requisition'] = _clean(found[1] if found else '')
     if not fields['title']:
-        found = re.search(r'\b(?:position of|role of|your application for (?:the )?(?:position|role) of|applied for(?: the position of)?)\s*[:：]?\s*([^\n.!。]{3,100})', text, re.I)
-        # Companies sometimes prefix this text with the job ID.
-        inferred = re.sub(r'^JR[-_]\d{4,}\s*[-:：]?\s*', '', _clean(found[1] if found else ''), flags=re.I)
-        fields['title'] = re.split(r'\s*(?:[,;；，]|\s+at\s+|\s+has\s+been\s+|\s+was\s+|\s+in\s+Hong Kong)', inferred, maxsplit=1, flags=re.I)[0].strip()
+        fields['title'] = _narrative_title(text)
     return fields
+
+
+def _narrative_title(text):
+    found = re.search(r'\b(?:position of|role of|your application for (?:the )?(?:position|role) of|applied for(?: the position of)?)\s*[:：]?\s*([^\n.!。]{3,100})', text, re.I)
+    # Companies sometimes prefix this text with the job ID.
+    inferred = re.sub(r'^JR[-_]\d{4,}\s*[-:：]?\s*', '', _clean(found[1] if found else ''), flags=re.I)
+    return re.split(r'\s*(?:[,;；，]|\s+at\s+|\s+has\s+been\s+|\s+was\s+|\s+in\s+Hong Kong)', inferred, maxsplit=1, flags=re.I)[0].strip()
 
 
 def _timezone_continues(suffix):
@@ -573,6 +577,7 @@ def parse_notice(text, received_at=None, source_url='', company='', title='', re
                       status='waiting', requisition='', deadline='', interview_at='',
                       interview_reply_by='', next_action='', date_precision={},
                       completion=False, interview_cancelled=False)
+    structured_paste = False
     if notice['completion'] or notice['status'] == 'assessment':
         parts = [{'source': '粘贴通知当前正文', 'text': _mail_scope(text),
                   'status_text': scope}]
@@ -580,6 +585,7 @@ def parse_notice(text, received_at=None, source_url='', company='', title='', re
                                      legacy_fingerprint=notice['fingerprint'])
         if conflicting_numbers or notice['completion'] or (parsed['assessment_id'] and parsed['status'] == 'assessment'):
             notice = parsed
+            structured_paste = True
 
     # The legacy parser gives manual fields and the first body label priority.
     # Keep all distinct explicit current-body titles as independent evidence,
@@ -587,13 +593,19 @@ def parse_notice(text, received_at=None, source_url='', company='', title='', re
     # excludes old quotes and suggested jobs; the legacy fingerprint is not
     # recomputed. Do not treat ordinary narrative or links as extra titles.
     title_evidence = {}
-    label = r'(?:' + _MAIL_LABELS['title'] + r'|job)'
-    for line in scope.splitlines():
-        hit = re.fullmatch(label + r'\s*[:：#]\s*([^\n]{1,150})', line, re.I)
-        if hit and '[链接已省略]' not in hit[1] and _norm(hit[1]):
-            value = _clean(hit[1])
-            title_evidence.setdefault(_norm(value), {'field': 'title',
-                'source': '粘贴通知当前正文', 'value': value, 'quote': line[:250]})
+    for value, quote in _pasted_title_hits(scope):
+        title_evidence.setdefault(_norm(value), {'field': 'title',
+            'source': '粘贴通知当前正文', 'value': value, 'quote': quote[:250]})
+    # Read the role from exactly the same scoped explicit evidence that is
+    # checked for conflicts. Leave the legacy fingerprint unchanged.
+    if not _clean(title):
+        if len(title_evidence) == 1:
+            notice['title'] = next(iter(title_evidence.values()))['value']
+        elif not title_evidence and not structured_paste:
+            # Do not fall back to a legacy label match across a blank/quote
+            # or inside redacted URLs/recommendations. Narrative names still
+            # use the existing inference on the active, scoped body.
+            notice['title'] = _narrative_title(scope)
     if _clean(title):
         value = _mail_scope(title).replace('\n', ' ')[:150]
         if _norm(value):
@@ -778,6 +790,56 @@ _MAIL_LABELS = {
 }
 
 
+def _pasted_title_hits(text):
+    """Explicit role fields in the active body, preserving real boundaries.
+
+    A pasted form can wrap its label, delimiter or value onto the next line.
+    Only consume adjacent nonblank lines; _mail_scope preserves omitted
+    quotes as blanks. Links are redacted before parsing, but the surrounding
+    role text is still useful identity evidence.
+    """
+    label = r'(?:' + _MAIL_LABELS['title'] + r'|job)'
+    complete = re.compile(label, re.I)
+    field = re.compile(label + r'[ \t]*[:：#][ \t]*(.*)', re.I)
+    other_field = re.compile(r'^(?:' + '|'.join(_MAIL_LABELS.values())
+        + r'|job|assessment id|test id|date(?:\s*/\s*time)?|time|subject|from|to)\s*[:：#]', re.I)
+    markers = re.compile(r'\[(?:链接已省略|跟踪参数已省略)\]')
+    lines = text.splitlines()
+    index = 0
+    hits = []
+    while index < len(lines):
+        line = lines[index].strip()
+        quote = line
+        next_line = lines[index + 1].strip() if index + 1 < len(lines) else ''
+        # Copying a two-word heading can split "Job Title" itself.
+        if line.casefold() == 'job' and re.match(r'^title(?=$|[ \t:：#])', next_line, re.I):
+            quote += '\n' + next_line
+            line += ' ' + next_line
+            index += 1
+        if (complete.fullmatch(line) and index + 1 < len(lines)
+                and re.match(r'^[:：#]', lines[index + 1])):
+            index += 1
+            quote += '\n' + lines[index]
+            line += lines[index]
+        match = field.fullmatch(line)
+        if match:
+            raw_value = match[1].strip()
+            if not raw_value and index + 1 < len(lines):
+                candidate = lines[index + 1].strip()
+                # An empty role heading can't turn the next structured
+                # field or an actual status sentence into a job title.
+                if (candidate and not other_field.match(candidate)
+                        and not complete.fullmatch(candidate)
+                        and not _status(candidate)[1]):
+                    raw_value = candidate
+                    quote += '\n' + candidate
+            value = ' '.join(markers.sub(' ', raw_value).split())
+            if value and len(value) <= 150:
+                hits.append((value, quote))
+        index += 1
+    return hits
+
+
 def _pasted_requisition_hits(text):
     """Recognize explicit fields once for selection and review.
 
@@ -869,11 +931,14 @@ def _mail_identity(text, *, pasted=False, identity_text=None):
             r'^\s*(?:' + label + r')\s*[:：#]\s*([^\n]{1,150})$', text, re.I | re.M)]
         if pasted and field == 'requisition':
             hits = _pasted_requisition_hits(identity_text if identity_text is not None else text)
+        if pasted and field == 'title':
+            hits = _pasted_title_hits(identity_text if identity_text is not None else text)
         # A narrative title must explicitly describe this application, not a bare ID.
         if not hits and field == 'title':
+            narrative_text = identity_text if pasted and identity_text is not None else text
             for m in re.finditer(r'(?:your application for (?:the )?(?:(?:position|role) of )?|'
                                  r'position of |role of |applied for (?:the position of )?)'
-                                 r'([^\n.!。;；]{3,100})', text, re.I):
+                                 r'([^\n.!。;；]{3,100})', narrative_text, re.I):
                 value = re.split(r'\s+(?:at|has been|was|is)\s+|[,，]', m[1], maxsplit=1, flags=re.I)[0].strip()
                 hits.append((value, m[0]))
         if not hits and field == 'company':
