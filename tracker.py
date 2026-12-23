@@ -757,9 +757,49 @@ def _pasted_requisition_hits(text):
     not by a blank paragraph or an omitted quote. Only a complete adjacent
     numeric token (or delimited structured ID) is joined, not prose.
     """
-    lines = text.splitlines()
-    hits = []
+    # Restore explicit compound labels broken by copy/paste, e.g.
+    # "Requisition\nNumber: 12345". Only join a known prefix and an exact
+    # allowed adjacent suffix; blank/omitted quote lines and redacted
+    # links remain in place. Keep the original two lines for evidence.
+    split_labels = {
+        'requisition': r'id|number|no\.?',
+        'job': r'id|reference|no\.?',
+        'vacancy': r'id|number',
+    }
+    source_lines = text.splitlines()
+    lines, quotes = [], []
+    index = 0
+    while index < len(source_lines):
+        line = source_lines[index].strip()
+        tail = split_labels.get(line.casefold())
+        following = source_lines[index + 1].strip() if index + 1 < len(source_lines) else ''
+        if tail and re.match(r'^(?:' + tail + r')(?=$|[ \t:#：])', following, re.I):
+            lines.append(line + ' ' + following)
+            quotes.append(line + '\n' + following)
+            index += 2
+        else:
+            lines.append(line)
+            quotes.append(line)
+            index += 1
     label = _MAIL_LABELS['requisition']
+    complete_label = re.compile(r'^(?:' + label + r')$', re.I)
+    # The colon/hash can also wrap to the next line. Do not reassemble
+    # across a blank line, and do not interpret a free-standing separator
+    # unless it immediately follows a recognized complete label.
+    folded, folded_quotes = [], []
+    index = 0
+    while index < len(lines):
+        if (complete_label.fullmatch(lines[index]) and index + 1 < len(lines)
+                and re.match(r'^[:#：]', lines[index + 1])):
+            folded.append(lines[index] + lines[index + 1])
+            folded_quotes.append(quotes[index] + '\n' + quotes[index + 1])
+            index += 2
+        else:
+            folded.append(lines[index])
+            folded_quotes.append(quotes[index])
+            index += 1
+    lines, quotes = folded, folded_quotes
+    hits = []
     inline = re.compile(r'^(?:' + label + r')[ \t]*[:#：][ \t]*(.{1,150})$', re.I)
     wrapped = re.compile(r'^(?:' + _LABELLED_NUMERIC_REQUISITION + r')[ \t]*$', re.I)
     wrapped_explicit = re.compile(r'^(?:' + label + r')[ \t]*[:#：]$', re.I)
@@ -780,17 +820,17 @@ def _pasted_requisition_hits(text):
             value = explicit[1].strip()
             if value and '[链接已省略]' not in value and '[跟踪参数已省略]' not in value:
                 match = numeric.fullmatch(value)
-                hits.append((match[1] if match else value, line))
+                hits.append((match[1] if match else value, quotes[index]))
             continue
         explicit_wrap = wrapped_explicit.fullmatch(line)
         if (explicit_wrap or wrapped.fullmatch(line)) and index + 1 < len(lines):
             value = lines[index + 1].strip()
             match = numeric.fullmatch(value)
             if match or (explicit_wrap and opaque_id.fullmatch(value)):
-                hits.append((match[1] if match else value, line + '\n' + value))
+                hits.append((match[1] if match else value, quotes[index] + '\n' + value))
             continue
         for match in labelled_numeric.finditer(line):
-            hits.append((match[1], match[0]))
+            hits.append((match[1], quotes[index] if quotes[index] != line else match[0]))
     return hits
 
 

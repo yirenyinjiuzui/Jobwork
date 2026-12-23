@@ -1058,6 +1058,139 @@ class API(unittest.TestCase):
                 self.assertFalse(self.store.history(a['id']))
                 self.assertFalse(self.store.history(b['id']))
 
+    def test_pasted_requisition_legacy_explicit_field_parity(self):
+        # Compare the previous identity grammar with the actual pasted notice
+        # entry point for valid, uninterrupted field layouts. Do not enshrine
+        # historical cross-paragraph/quoted matches.
+        from itertools import product
+        from tracker import _identity, parse_notice
+        labels = {'Requisition': ('ID', 'Number', 'No', 'No.'),
+                  'Job': ('ID', 'Reference', 'No', 'No.'),
+                  'Vacancy': ('ID', 'Number')}
+        recognized = 0
+        for prefix, suffixes in labels.items():
+            for suffix, gap, delimiter, value in product(
+                    suffixes, (' ', '\t', '\n'),
+                    (' ', ': ', ':\n', ' # ', '\n', '\n:\n', '\n: ', '\n# '),
+                    ('12345', 'AB-12345', 'PASTE-A')):
+                field = prefix + gap + suffix + delimiter + value
+                if _identity(field, '', '', '')['requisition'] != value:
+                    continue
+                recognized += 1
+                with self.subTest(field=field):
+                    p = parse_notice('Company: Synthetic\nRole: Intern\n' + field
+                                     + '\nYour application was unsuccessful.')
+                    self.assertEqual(p['requisition'], value)
+                    self.assertFalse(p.get('requires_review', False))
+        self.assertEqual(recognized, 596)
+
+    def test_pasted_multiword_requisition_labels_preserve_matching_and_review(self):
+        # A PDF/email copy can put a line break inside the label as well as
+        # before its number. Test the same explicit field in each workflow.
+        formats = [(prefix, suffix, gap)
+                   for prefix, suffix in [
+                       ('Requisition', 'Number'), ('Requisition', 'ID'),
+                       ('Requisition', 'No'), ('Requisition', 'No.'),
+                       ('Job', 'ID'), ('Vacancy', 'ID')]
+                   for gap in (' ', ': ', ':\n', '# ')]
+        formats += [(prefix, suffix, gap)
+                    for prefix, suffix in [('Job', 'Reference'), ('Job', 'No.'),
+                                           ('Vacancy', 'Number')]
+                    for gap in (': ', ':\n', '# ')]
+        formats += [('Requisition', 'Number', gap) for gap in ('\n: ', '\n:\n', '\n# ')]
+        formats += [('Job', 'Reference', gap) for gap in ('\n: ', '\n:\n', '\n# ')]
+        for index, (prefix, suffix, gap) in enumerate(formats):
+            with self.subTest(label=prefix, suffix=suffix, gap=gap):
+                company, title = f'Fictional Split Label {index}', 'Software Intern'
+                def add(req):
+                    return self.post('/api/application', dict(company=company, title=title,
+                        requisition=req, status='interview', submitted_at='2026-12-01',
+                        interview_at='2027-01-20 15:00', interview_reply_by='2027-01-18 14:00'))['application']
+                def sample(field, outcome='Your application was unsuccessful.', **kwargs):
+                    return dict(text=f'Company: {company}\nRole: {title}\n{field}\n{outcome}',
+                                received_at='2026-12-22T12:00+08:00', **kwargs)
+                def snapshot():
+                    state = self.get('/api/state')
+                    return tuple(state[k] for k in ('applications', 'today', 'notifications'))
+                b = add('67890')
+                field = f'{prefix}\n{suffix}{gap}12345'
+                before = snapshot()
+                solo = self.post('/api/notice/preview', sample(field))
+                self.assertEqual(snapshot(), before)
+                self.assertEqual(solo['notice']['requisition'], '12345')
+                self.assertIsNone(solo['match']['match_id'])
+                self.assertFalse(self.store.history(b['id']))
+                a = add('12345')
+                before = snapshot()
+                good = self.post('/api/notice/preview', sample(field))
+                self.assertEqual(good['notice']['requisition'], '12345')
+                self.assertEqual(good['match']['match_id'], a['id'])
+                self.assertFalse(good['notice'].get('requires_review', False))
+                self.assertEqual(snapshot(), before)
+                # Distinct actual notice bodies ensure each confirmed history
+                # is checked independently even when the manual ID is omitted.
+                for case, data in [
+                    ('manual', sample(field, requisition='67890')),
+                    ('dual', sample(f'Job ID: 12345\n{prefix}\n{suffix}{gap}67890')),
+                    ('assessment', sample(field, 'Online assessment invitation. Complete by 2027-01-15 18:00 HKT.', requisition='67890')),
+                ]:
+                    with self.subTest(workflow=case):
+                        p = self.post('/api/notice/preview', data)
+                        self.assertEqual(snapshot(), before)
+                        self.assertIsNone(p['match']['match_id'])
+                        self.assertTrue(p['notice']['requires_review'])
+                        self.assertFalse(p['notice']['has_explicit_status'])
+                        self.assertEqual(p['notice']['status'], 'waiting')
+                        for k in ('interview_at', 'interview_reply_by', 'deadline', 'next_action'):
+                            self.assertFalse(p['notice'][k])
+                        self.assertEqual({e['value'] for e in p['notice']['evidence'] if e['field'] == 'requisition'}, {'12345', '67890'})
+                        history_count = len(self.store.history(a['id']))
+                        self.post('/api/notice/apply', dict(token=p['token'], application_id=b['id']), expect=400)
+                        self.assertEqual(snapshot(), before)
+                        self.assertFalse(self.store.history(b['id']))
+                        self.assertFalse(self.post('/api/notice/apply', dict(token=p['token'], application_id=a['id'],
+                            overrides={'review_confirmed': True}))['applied'])
+                        again = self.post('/api/notice/preview', data)
+                        self.assertTrue(self.post('/api/notice/apply', dict(token=again['token'], application_id=a['id'],
+                            overrides={'review_confirmed': True}))['duplicate'])
+                        reopened = Store(Path(self.folder.name)/'app.sqlite3')
+                        self.assertEqual(len(reopened.history(a['id'])), history_count + 1)
+                        self.assertFalse(reopened.history(b['id']))
+                        self.assertEqual(snapshot(), before)
+                        self.assertEqual([x for x in reopened.state()['applications'] if x['id'] in (a['id'], b['id'])],
+                                         [x for x in before[0] if x['id'] in (a['id'], b['id'])])
+
+        # Do not assemble labels from separated/quoted/linked/recommended text.
+        bad_fields = (
+            'Requisition\n\nNumber: 67890',
+            'Requisition\n> former label\nNumber: 67890',
+            'Requisition\nNumber:\n\n67890',
+            'Requisition\nNumber:\n> former ID\n67890',
+            'Requisition\nNumber: https://example.invalid/67890',
+            'Requisition\nNumber: token=67890',
+            'Requisition\nRecommended jobs\nNumber: 67890',
+            'Requisition\nUnrelated Number: 67890',
+            'Requisition\nNumbering: 67890',
+            'Job\n\nID: 67890',
+            'Vacancy\n> former label\nID: 67890',
+            'Requisition\nNumber\n\n: 67890',
+            'Requisition\nNumber\n> old field\n# 67890',
+            'Job\nID\n:\n\n67890',
+        )
+        for index, field in enumerate(bad_fields):
+            with self.subTest(boundary=field):
+                company = f'Fictional Split Label Boundary {index}'
+                a, b = [self.post('/api/application', dict(company=company, title='Software Intern',
+                    requisition=req, status='interview', submitted_at='2026-12-01'))['application']
+                    for req in ('12345', '67890')]
+                data = dict(text=f'Company: {company}\nRole: Software Intern\nJob ID: 12345\nYour application was unsuccessful.\n{field}',
+                            received_at='2026-12-22T12:00+08:00')
+                p = self.post('/api/notice/preview', data)
+                self.assertEqual(p['notice']['requisition'], '12345')
+                self.assertEqual(p['match']['match_id'], a['id'])
+                self.assertFalse(p['notice'].get('requires_review', False))
+                self.assertFalse(self.store.history(b['id']))
+
     def test_reimported_eml_cannot_be_assigned_to_a_second_application(self):
         for mode in ('other', 'create', 'history-only'):
             with self.subTest(mode=mode):
