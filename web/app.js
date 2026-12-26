@@ -509,6 +509,16 @@ function pendingEmailPreparation(source, role){
   }
   return node('div','details',node('h3','','邮件申请核对'),fields);
 }
+function pendingPortalPreparation(source, role){
+  const portal=role.portal_application;
+  if(!portal)return null;
+  if(portal.can_open!==true)return paragraph(portal.reason||'官网入口待核实','meta');
+  const query=new URLSearchParams({source,id:role.id,identity:role.identity,fingerprint:portal.fingerprint});
+  return node('div','details',node('h3','','官网申请入口核对'),
+    paragraph('原方已核地址：'+portal.url),paragraph('目标域名：'+portal.host,'meta'),
+    paragraph('主动打开时再次核对原岗位、办理条件和入口。仅打开网页，不自动填表、上传或提交；请在官网人工核对。','meta'),
+    link('打开已核官网','/api/pending-applications/open?'+query.toString(),'btn small'));
+}
 function dashboardPendingQueueList(){
   const data=pendingQueueData;
   const listBody=data===null?[paragraph('正在读取原岗位清单；暂不可办理。','meta')]:
@@ -524,7 +534,7 @@ function dashboardPendingQueue(){
   const data=pendingQueueData;
   const opened=pendingQueueSelection;
   const body=opened?node('div','details',node('h3','','已核对原岗位'),paragraph(data.source+' / '+opened.id+' · '+opened.company+' · '+opened.title),
-      paragraph('可以准备下一步。仍须人工核对材料与投递入口；未新增或更新台账，也没有发送、提交申请。','meta'),pendingEmailPreparation(data.source,opened)):null;
+      paragraph('可以准备下一步。仍须人工核对材料与投递入口；未新增或更新台账，也没有发送、提交申请。','meta'),pendingEmailPreparation(data.source,opened),pendingPortalPreparation(data.source,opened)):null;
   const section=card('待投递',paragraph('只读查看原清单；页面开启时随工作台轮询自动同步，也可手动刷新。','meta'),
     node('div','actions',btn('刷新清单',()=>readPendingQueue(),'small'),btn('返回总览',closePendingQueue,'small')),dashboardPendingQueueList(),body);
   section.id='dashboard-pending-queue-card';

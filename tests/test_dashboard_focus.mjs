@@ -121,6 +121,8 @@ try {
   queue.roles[0].email_application={recipient:'hiring@example.invalid',recipient_verified:true,
     resume_version:'English CV v2',resume_attachment:'CV-v2.pdf',
     required_attachments:[{filename:'CV-v2.pdf',verified:true},{filename:'Transcript.pdf',verified:true}]};
+  queue.roles[0].portal_application={url:'https://careers.example.invalid/jobs/K01?jobId=123#apply',url_verified:true};
+  queue.roles[1].portal_application={url:'https://careers.example.invalid/jobs/K02',url_verified:true};
   writeQueue();
   await queueClick('刷新清单');
   assert.match(contentNode.textContent,/4 个岗位 · 1 个可继续/);
@@ -131,6 +133,27 @@ try {
   assert.match(contentNode.textContent,/hiring@example.invalid/);
   assert.match(contentNode.textContent,/English CV v2/);
   assert.match(contentNode.textContent,/Transcript.pdf/);
+  const portalLink=()=>nodes(contentNode).find(e=>e.tagName==='a'&&e.textContent==='打开已核官网');
+  const portal=portalLink();
+  assert(portal,'verified original job must expose one portal entry');
+  assert.match(contentNode.textContent,/careers\.example\.invalid/);
+  assert.equal(portal.target,'_blank');assert.equal(portal.rel,'noopener noreferrer');
+  const handoff=new URL(portal.href,host);
+  assert.equal(handoff.origin,host);assert.equal(handoff.pathname,'/api/pending-applications/open');
+  assert.equal(handoff.searchParams.get('source'),'DEMO');assert.equal(handoff.searchParams.get('id'),'K01');
+  assert.match(handoff.searchParams.get('identity'),/^[a-f0-9]{64}$/);
+  assert.match(handoff.searchParams.get('fingerprint'),/^[a-f0-9]{64}$/);
+  assert.equal(handoff.searchParams.has('url'),false);
+  // Nothing opens automatically; when the role is withdrawn, polling removes its entry.
+  queue.roles[0].portal_application.url_verified=false;writeQueue();
+  await run('pollDashboard()');
+  assert.equal(portalLink(),undefined);
+  await queueClick('继续办理');
+  assert.equal(portalLink(),undefined);
+  queue.roles[0].portal_application.url_verified=true;writeQueue();
+  await run('pollDashboard()');
+  await queueClick('继续办理');
+  assert(portalLink());
   await queueClick('核对并生成英文邮件草稿');
   assert.match(contentNode.textContent,/未发送/);
   assert.match(byid('pending-mail-subject').value,/Intern K01/);
