@@ -11,7 +11,8 @@ import {fileURLToPath} from 'node:url';
 const project = fileURLToPath(new URL('../', import.meta.url));
 const temp = fs.mkdtempSync(join(tmpdir(), 'job-workbench-ui-'));
 const python = process.env.PYTHON || (process.platform === 'win32' ? 'python' : 'python3');
-const server = spawn(python, ['-u', 'server.py', '--data', join(temp, 'test.sqlite3'),
+const queuePath = join(temp,'pending.json');
+const server = spawn(python, ['-u', 'server.py', '--data', join(temp, 'test.sqlite3'), '--pending-queue', queuePath,
   '--port', '0', '--interval', '0', '--no-browser'], {cwd:project, stdio:['ignore','pipe','pipe']});
 let stderr = '';
 server.stderr.on('data', chunk => stderr += chunk.toString());
@@ -86,10 +87,77 @@ try {
     server.once('error',e=>{clearTimeout(timer);reject(e);});
     server.once('exit',status=>{clearTimeout(timer);reject(new Error('Local test server stopped ('+status+'): '+stderr));});
   });
-  run=init();
+  let holdNextQueue=false, capturedQueue, releaseQueue;
+  run=init({fetchRequest:async(p,i)=>{
+    const response=await fetch(host+p,i);
+    if(p==='/api/pending-applications'&&holdNextQueue){
+      holdNextQueue=false;
+      const gate=new Promise(resolve=>{releaseQueue=resolve;});capturedQueue();
+      await gate;
+    }
+    return response;
+  }});
 
   await run('refresh()');
   const request=(path,data)=>run(`request('${path}',${JSON.stringify(data)})`);
+  // The dashboard button reads the original source, without copying a row to
+  // the application ledger. An unavailable source never falls back to demo.
+  const queueButton=label=>nodes(contentNode).find(e=>e.tagName==='button'&&e.textContent===label);
+  const queueClick=async label=>{const button=queueButton(label);assert(button,label);await button.handlers.click();};
+  await queueClick('待投递');
+  assert.match(contentNode.textContent,/来源断开/);
+  assert.equal(queueButton('继续办理'),undefined);
+  const queue={version:1,source:'DEMO',roles:[
+    ['K01','ready',true],['K02','in_progress',true],['K03','done',true],['K04','ready',false]
+  ].map(([id,status,materials_ready])=>({id,status,materials_ready,identity:'fixture-'+id,company:'Fictional Lab',title:'Intern '+id,source_valid:true}))};
+  const writeQueue=()=>fs.writeFileSync(queuePath,JSON.stringify(queue));
+  writeQueue();
+  await queueClick('刷新清单');
+  assert.match(contentNode.textContent,/4 个岗位 · 1 个可继续/);
+  assert.equal(nodes(contentNode).filter(e=>e.tagName==='button'&&e.textContent==='继续办理').length,1);
+  await queueClick('继续办理');
+  assert.match(contentNode.textContent,/已核对原岗位/);
+  assert.match(contentNode.textContent,/DEMO \/ K01/);
+  queue.roles[0].status='done';writeQueue();
+  // A still-visible continue button must recheck current upstream status.
+  await queueClick('继续办理');
+  assert.match(contentNode.textContent,/4 个岗位 · 0 个可继续/);
+  assert.doesNotMatch(contentNode.textContent,/已核对原岗位/);
+  await queueClick('刷新清单');
+  await queueClick('刷新清单');
+  assert.match(contentNode.textContent,/4 个岗位 · 0 个可继续/);
+  assert.equal((await run("request('/api/state')")).applications.length,0);
+  queue.roles[0].status='ready';writeQueue();
+  const captured=new Promise(resolve=>{capturedQueue=resolve;});
+  holdNextQueue=true;
+  const oldRead=queueClick('刷新清单');
+  await captured;
+  queue.roles[0].status='done';writeQueue();
+  await queueClick('刷新清单');
+  releaseQueue();
+  await oldRead;
+  assert.match(contentNode.textContent,/4 个岗位 · 0 个可继续/);
+  assert.equal(queueButton('继续办理'),undefined);
+  queue.roles[0].status='ready';queue.roles[0].identity='replacement';writeQueue();
+  await queueClick('刷新清单');
+  assert.match(contentNode.textContent,/身份冲突/);
+  assert.equal(queueButton('继续办理'),undefined);
+  // The previously completed K01 cannot reappear as ready under a new ID.
+  queue.roles[0].identity='fixture-K01';queue.roles[0].id='K05';writeQueue();
+  await queueClick('刷新清单');
+  assert.match(contentNode.textContent,/4 个岗位 · 0 个可继续/);
+  assert.match(contentNode.textContent,/身份冲突/);
+  assert.equal(queueButton('继续办理'),undefined);
+  await queueClick('刷新清单');
+  assert.equal(queueButton('继续办理'),undefined);
+  assert.equal((await run("request('/api/state')")).applications.length,0);
+  fs.unlinkSync(queuePath);
+  await queueClick('刷新清单');
+  assert.match(contentNode.textContent,/来源断开/);
+  assert.equal(queueButton('继续办理'),undefined);
+  await queueClick('返回总览');
+  assert.equal(queueButton('刷新清单'),undefined);
+
   const company='Fictional Overflow Lab', title='Intern';
   const basics={company,title,submitted_at:'2026-12-01 09:00'};
   for(let i=1;i<=8;i++) await request('/api/application',{...basics,requisition:'VISIBLE-'+i,status:'assessment',deadline:'2099-01-01 08:00'});
