@@ -88,8 +88,14 @@ try {
     server.once('exit',status=>{clearTimeout(timer);reject(new Error('Local test server stopped ('+status+'): '+stderr));});
   });
   let holdNextQueue=false, capturedQueue, releaseQueue;
+  let holdNextState=false, capturedState, releaseState;
   run=init({fetchRequest:async(p,i)=>{
     const response=await fetch(host+p,i);
+    if(p==='/api/state'&&holdNextState){
+      holdNextState=false;
+      const gate=new Promise(resolve=>{releaseState=resolve;});capturedState();
+      await gate;
+    }
     if(p==='/api/pending-applications'&&holdNextQueue){
       holdNextQueue=false;
       const gate=new Promise(resolve=>{releaseQueue=resolve;});capturedQueue();
@@ -133,6 +139,108 @@ try {
   await run('refresh()');
   assert.equal(byid('pending-mail-body').value,'Edited fictional email');
   assert.equal((await run("request('/api/state')")).applications.length,0);
+  // Actual polling must preserve the mounted editors, not only their strings.
+  // A different client changes unrelated state, then the user keeps typing.
+  for(const id of ['pending-mail-subject','pending-mail-body']){
+    const editor=byid(id);
+    editor.value='ABC XYZ';editor.handlers.input();
+    editor.selectionStart=3;editor.selectionEnd=5;editor.selectionDirection='backward';editor.focus();
+    await request('/api/company',{name:'Fictional Poll '+id});
+    await run('pollDashboard()');
+    assert.match(contentNode.textContent,/未发送/);
+    assert.equal(document.activeElement,editor,id+' focus must survive polling');
+    assert.equal(byid(id),editor,id+' must remain mounted');
+    assert.equal(editor.selectionStart,3);assert.equal(editor.selectionEnd,5);
+    assert.equal(editor.selectionDirection,'backward');
+    editor.value=editor.value.slice(0,editor.selectionStart)+'T'+editor.value.slice(editor.selectionEnd);
+    editor.handlers.input();
+    assert.equal(byid(id).value,'ABCTYZ');
+    await run('refresh()');
+    assert.equal(byid(id),editor,'ordinary state reload must also keep the editor mounted');
+    assert.equal(byid(id).value,'ABCTYZ');
+  }
+  const bodyEditor=byid('pending-mail-body');
+  bodyEditor.focus();
+  const discoveryNav=nav.find(x=>x.dataset.tab==='discovery');
+  await request('/api/company',{name:'Fictional Poll Moved'});
+  const stateCaptured=new Promise(resolve=>{capturedState=resolve;});
+  holdNextState=true;
+  const deferredPoll=run('pollDashboard()');
+  await stateCaptured;
+  discoveryNav.focus();
+  releaseState();await deferredPoll;
+  assert.equal(document.activeElement,discoveryNav,'poll must not steal deliberately moved focus');
+  assert.equal(run("state.companies.some(c=>c.name==='Fictional Poll Moved')"),true,'delayed poll actually applied data');
+  byid('pending-mail-subject').focus();
+  await request('/api/company',{name:'Fictional Poll Focus Switch'});
+  await run('pollDashboard()');
+  assert.equal(document.activeElement,byid('pending-mail-subject'),'poll must keep the newly focused editor');
+  assert.equal(byid('pending-mail-body').value,'ABCTYZ');
+
+  // Same-document capture is a real hash-change route, not a direct call to
+  // the cleanup helper. Both a visible draft and an in-flight generation
+  // must be invalidated, and a subsequent explicit read is authoritative.
+  const captureOther=()=>run("location.hash='#discovery?capture='+encodeURIComponent(JSON.stringify({company:'Second Fictional Company',title:'Different Role'}));window.handlers.hashchange()");
+  const dashboardNav=nav.find(x=>x.dataset.tab==='dashboard');
+  byid('pending-mail-body').value='FICTIONAL K01 MESSAGE';
+  byid('pending-mail-body').handlers.input();
+  captureOther();
+  assert.equal(byid('job-company').value,'Second Fictional Company');
+  queue.roles[0].status='done';writeQueue();
+  dashboardNav.handlers.click();
+  assert.equal(document.querySelector('#pending-mail-body'),undefined,'capture route must discard old draft');
+  assert.equal(queueButton('继续办理'),undefined,'capture route must discard stale queue');
+  assert.equal(queueButton('刷新清单'),undefined);
+  await queueClick('待投递');
+  assert.match(contentNode.textContent,/4 个岗位 · 0 个可继续/);
+  queue.roles[0].status='ready';writeQueue();
+  await queueClick('刷新清单');
+  await queueClick('继续办理');
+  const pendingCaptured=new Promise(resolve=>{capturedQueue=resolve;});
+  holdNextQueue=true;
+  const lateDraft=queueClick('核对并生成英文邮件草稿');
+  await pendingCaptured;
+  captureOther();
+  queue.roles[0].status='done';writeQueue();
+  dashboardNav.handlers.click();
+  releaseQueue();await lateDraft;
+  assert.equal(document.querySelector('#pending-mail-body'),undefined,'late original response must not restore draft');
+  assert.equal(queueButton('继续办理'),undefined);
+  await queueClick('待投递');
+  assert.match(contentNode.textContent,/4 个岗位 · 0 个可继续/);
+  queue.roles[0].status='ready';writeQueue();
+  await queueClick('刷新清单');
+  await queueClick('继续办理');
+  await queueClick('核对并生成英文邮件草稿');
+  assert.match(byid('pending-mail-body').value,/Fictional Lab/);
+  assert.doesNotMatch(byid('pending-mail-body').value,/FICTIONAL K01 MESSAGE/);
+  // A second late response must not overwrite the fresh queue, even when
+  // the user reopens the pane before it arrives.
+  await queueClick('继续办理');
+  const secondCaptured=new Promise(resolve=>{capturedQueue=resolve;});
+  holdNextQueue=true;
+  const secondLate=queueClick('核对并生成英文邮件草稿');
+  await secondCaptured;
+  captureOther();
+  queue.roles[0].status='done';writeQueue();
+  dashboardNav.handlers.click();
+  await queueClick('待投递');
+  assert.match(contentNode.textContent,/4 个岗位 · 0 个可继续/);
+  releaseQueue();await secondLate;
+  assert.equal(document.querySelector('#pending-mail-body'),undefined);
+  assert.match(contentNode.textContent,/4 个岗位 · 0 个可继续/);
+  queue.roles[0].status='ready';writeQueue();
+  await queueClick('刷新清单');
+  await queueClick('继续办理');
+  await queueClick('核对并生成英文邮件草稿');
+  nav.find(x=>x.dataset.tab==='tracking').handlers.click();
+  dashboardNav.handlers.click();
+  assert.equal(document.querySelector('#pending-mail-body'),undefined,'ordinary navigation still discards draft');
+  await queueClick('待投递');
+  await queueClick('继续办理');
+  await queueClick('核对并生成英文邮件草稿');
+  assert.equal((await run("request('/api/state')")).applications.length,0);
+  scrolls.length=0; // Capture intentionally scrolls to its own draft.
   // Changing the recipient before generation must not silently substitute it.
   await queueClick('继续办理');
   queue.roles[0].email_application.recipient='different@example.invalid';writeQueue();

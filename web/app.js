@@ -141,7 +141,7 @@ async function loadState(){
   const keepStartupNotice=!resumeSchema&&tab==='tracking';
   resumeSchema=schema;
   state={...emptyState(),...next};
-  render({keepStartupNotice});
+  render({keepStartupNotice,keepPendingDraft:true});
 }
 async function mutate(path,payload,message,after){
   const r=await request(path,payload);
@@ -172,6 +172,7 @@ function captureFromHash(){
   const route=location.hash;
   if(!route.startsWith(prefix)||!route.slice(prefix.length).startsWith('capture='))return false;
   window.history.replaceState(window.history.state,'','#discovery');
+  if(tab==='dashboard')resetPendingQueue();
   tab='discovery';
   try{
     const rest=route.slice(prefix.length);
@@ -217,12 +218,13 @@ function allowProfileExit(){
   profileHasChanges=null;
   return true;
 }
+function resetPendingQueue(){
+  pendingQueueEpoch++;pendingQueueOpen=false;pendingQueueData=null;pendingQueueSelection=null;pendingQueueDraft=null;
+}
 function setTab(next, focus=true){
   if(!pages.includes(next))return;
   if(tab==='profile'&&(next==='profile'||!allowProfileExit()))return;
-  if(tab==='dashboard'&&next!=='dashboard'){
-    pendingQueueOpen=false;pendingQueueEpoch++;pendingQueueData=null;pendingQueueSelection=null;pendingQueueDraft=null;
-  }
+  if(tab==='dashboard'&&next!=='dashboard')resetPendingQueue();
   tab=next;
   if(location.hash!=='#'+next)location.hash=next;
   clearMessages();render();
@@ -233,7 +235,7 @@ function goTrack(app){
   setTab('tracking');
   if(app) queueMicrotask(()=>qs('#editor')?.scrollIntoView({block:'start'}));
 }
-function render({keepStartupNotice=false}={}){
+function render({keepStartupNotice=false,keepPendingDraft=false}={}){
   if(tab==='profile'&&profileHasChanges?.())return;
   document.querySelectorAll('[data-tab]').forEach(x=>{
     const selected=x.dataset.tab===tab;
@@ -242,6 +244,8 @@ function render({keepStartupNotice=false}={}){
   });
   const page=({dashboard,discovery,tracking,profile}[tab])().filter(Boolean);
   const liveGrid=keepStartupNotice&&qs('#tracking-entry-grid',content);
+  const liveQueue=keepPendingDraft&&tab==='dashboard'&&pendingQueueOpen&&pendingQueueDraft&&qs('#dashboard-pending-queue-card',content);
+  const queueIndex=liveQueue?page.findIndex(child=>child.id==='dashboard-pending-queue-card'):-1;
   if(liveGrid){
     // Do not detach the notice controls: doing so loses focus/selection
     // and rebuilding a file input loses its browser-managed FileList.
@@ -252,6 +256,15 @@ function render({keepStartupNotice=false}={}){
     }
     content.insertBefore(heading,liveGrid);
     content.append(...sections);
+  }else if(liveQueue&&queueIndex>=0){
+    // State polling/reloads have no new queue snapshot. Keep the actual
+    // draft controls mounted so the browser retains focus, selection and IME.
+    // Explicit queue reads and navigation still replace or remove this card.
+    for(const child of [...content.children]){
+      if(child!==liveQueue)content.removeChild(child);
+    }
+    for(const child of page.slice(0,queueIndex))content.insertBefore(child,liveQueue);
+    content.append(...page.slice(queueIndex+1));
   }else content.replaceChildren(...page);
   content.removeAttribute('aria-busy');
 }
@@ -319,7 +332,7 @@ async function pollDashboard(){
     const todoFocus=focused?.dataset?.dashboardTodo ? focused.id : '';
     state=next;
     if(tab==='dashboard'){
-      render();
+      render({keepPendingDraft:true});
       if(todoFocus)focusDashboardTodo(todoFocus);
     }
     if(additions.length&&desktopAlerts&&Notification.permission==='granted'){
@@ -429,7 +442,7 @@ async function readPendingQueue(expected=null){
   qs('#pending-queue-heading')?.focus({preventScroll:true});
 }
 function closePendingQueue(){
-  pendingQueueEpoch++;pendingQueueOpen=false;pendingQueueData=null;pendingQueueSelection=null;pendingQueueDraft=null;
+  resetPendingQueue();
   render();qs('#dashboard-pending-queue')?.focus({preventScroll:true});
 }
 function pendingEmailPreparation(source, role){
@@ -469,6 +482,7 @@ function dashboardPendingQueue(){
       paragraph('可以准备下一步。仍须人工核对材料与投递入口；未新增或更新台账，也没有发送、提交申请。','meta'),pendingEmailPreparation(data.source,opened)):null];
   const section=card('待投递',paragraph('只读查看原清单，刷新后以来源当前状态为准。','meta'),
     node('div','actions',btn('刷新清单',()=>readPendingQueue(),'small'),btn('返回总览',closePendingQueue,'small')),body);
+  section.id='dashboard-pending-queue-card';
   const heading=qs('h2',section);heading.id='pending-queue-heading';heading.tabIndex=-1;
   return section;
 }
