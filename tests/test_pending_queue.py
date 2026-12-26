@@ -19,6 +19,14 @@ def fixture():
     ]}
 
 
+def email_fixture():
+    return {'recipient': 'hiring@example.invalid', 'recipient_verified': True,
+            'resume_version': 'English CV v2', 'resume_attachment': 'CV-v2.pdf',
+            'required_attachments': [
+                {'filename': 'CV-v2.pdf', 'verified': True},
+                {'filename': 'Transcript.pdf', 'verified': True}]}
+
+
 class PendingQueue(unittest.TestCase):
     def setUp(self):
         self.temp = TemporaryDirectory()
@@ -162,6 +170,75 @@ class PendingQueue(unittest.TestCase):
         self.write(data)
         self.assert_allowed(self.read(), [])
         self.assertIn('身份冲突', self.read()['roles'][0]['reason'])
+
+    def test_email_projection_only_for_verified_materials(self):
+        data = fixture()
+        data['roles'][0]['email_application'] = email_fixture()
+        data['roles'][1]['email_application'] = dict(email_fixture(), recipient='other@example.invalid')
+        data['roles'][0]['email_application']['private_path'] = '/private/example.pdf'
+        self.write(data)
+        before = self.store.state()
+        raw = self.path.read_bytes()
+        info = self.read()
+        mail = info['roles'][0]['email_application']
+        self.assertTrue(mail['can_prepare'])
+        self.assertEqual(mail['recipient'], 'hiring@example.invalid')
+        self.assertEqual(mail['resume_version'], 'English CV v2')
+        self.assertEqual(mail['attachments'], ['CV-v2.pdf', 'Transcript.pdf'])
+        self.assertRegex(mail['fingerprint'], r'^[0-9a-f]{64}$')
+        self.assertNotIn('private_path', mail)
+        self.assertNotIn('email_application', info['roles'][1])
+        self.assertEqual(self.store.state(), before)
+        self.assertEqual(self.path.read_bytes(), raw)
+
+    def test_email_draft_requires_one_verified_recipient_and_all_attachments(self):
+        data = fixture()
+        first = data['roles'][0]
+        for changes in [
+            {'recipient': 'hiring@example.invalid, other@example.invalid'},
+            {'recipient': 'hiring@example.invalid\nBcc:other@example.invalid'},
+            {'recipient': 'invalid'},
+            {'recipient_verified': False},
+            {'recipient_verified': 'true'},
+            {'resume_version': ''},
+            {'resume_attachment': 'Other-CV.pdf'},
+            {'required_attachments': []},
+            {'required_attachments': [{'filename': 'CV-v2.pdf', 'verified': False}]},
+            {'required_attachments': [{'filename': 'CV-v2.pdf', 'verified': True},
+                                      {'filename': 'cv-v2.pdf', 'verified': True}]},
+            {'required_attachments': [{'filename': '../CV-v2.pdf', 'verified': True}]},
+            {'required_attachments': [{'filename': 'CV-v2.pdf', 'verified': True},
+                                      {'filename': 'Transcript.pdf', 'verified': False}]},
+        ]:
+            with self.subTest(changes=changes):
+                first['email_application'] = dict(email_fixture(), **changes)
+                self.write(data)
+                mail = self.read()['roles'][0]['email_application']
+                self.assertFalse(mail['can_prepare'])
+                self.assertTrue(mail['reason'])
+                self.assertNotIn('fingerprint', mail)
+        first.pop('email_application')
+        self.write(data)
+        self.assertNotIn('email_application', self.read()['roles'][0])
+
+    def test_verified_email_fingerprint_changes_and_no_ledger_write(self):
+        data = fixture()
+        first = data['roles'][0]
+        first['email_application'] = email_fixture()
+        self.write(data)
+        before = self.store.state()
+        old = self.read()['roles'][0]['email_application']['fingerprint']
+        first['email_application']['recipient'] = 'new@example.invalid'
+        self.write(data)
+        new = self.read()['roles'][0]['email_application']['fingerprint']
+        self.assertNotEqual(old, new)
+        first['email_application']['resume_version'] = 'English CV v3'
+        self.write(data)
+        self.assertNotEqual(new, self.read()['roles'][0]['email_application']['fingerprint'])
+        first['status'] = 'done'
+        self.write(data)
+        self.assertNotIn('email_application', self.read()['roles'][0])
+        self.assertEqual(self.store.state(), before)
 
     def test_missing_or_malformed_source_no_demo_fallback(self):
         self.assertFalse(self.read()['available'])
