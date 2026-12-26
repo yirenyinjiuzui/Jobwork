@@ -6,6 +6,7 @@ status and immutable identity tokens from its own original ledger.
 """
 import hashlib
 import json
+import re
 from pathlib import Path
 from threading import Lock
 
@@ -25,6 +26,48 @@ def unique_object(pairs):
             raise ValueError('duplicate JSON key')
         result[key] = value
     return result
+
+
+# A deliberately narrow single-address format. Ambiguous addresses, display
+# names and address lists require verification by the upstream adapter.
+_MAILBOX = re.compile(r"[A-Za-z0-9_+%'-]+(?:\.[A-Za-z0-9_+%'-]+)*@(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)+[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?")
+
+
+def attachment_name(value):
+    name = clean_text(value)
+    return name if name and not any(c in name for c in '/\\:<>|"*?') and name not in ('.', '..') and not name.endswith('.') else ''
+
+
+def project_email_application(value):
+    def blocked(reason):
+        return {'can_prepare': False, 'reason': reason}
+
+    if not isinstance(value, dict):
+        return blocked('邮件申请信息待核实')
+    recipient = clean_text(value.get('recipient'))
+    if (not recipient or len(recipient) > 254 or len(recipient.partition('@')[0]) > 64
+            or not _MAILBOX.fullmatch(recipient) or value.get('recipient_verified') is not True):
+        return blocked('收件人待核实：需要一个原方确认的完整邮箱地址')
+    version = clean_text(value.get('resume_version'))
+    resume = attachment_name(value.get('resume_attachment'))
+    attachments = value.get('required_attachments')
+    if not version or not resume:
+        return blocked('简历版本或附件待核实')
+    if not isinstance(attachments, list) or not 1 <= len(attachments) <= 20:
+        return blocked('必需附件清单待核实')
+    names = []
+    for item in attachments:
+        if not isinstance(item, dict):
+            return blocked('必需附件清单待核实')
+        name = attachment_name(item.get('filename'))
+        if not name or item.get('verified') is not True:
+            return blocked('附件未齐或未经原方核实')
+        names.append(name)
+    if len({n.casefold() for n in names}) != len(names) or resume not in names:
+        return blocked('简历附件缺失或附件名称冲突')
+    fingerprint = hashlib.sha256(json.dumps([recipient, version, resume, names], ensure_ascii=False).encode()).hexdigest()
+    return {'can_prepare': True, 'reason': '', 'recipient': recipient, 'resume_version': version,
+            'resume_attachment': resume, 'attachments': names, 'fingerprint': fingerprint}
 
 
 class PendingApplications:
@@ -116,6 +159,9 @@ class PendingApplications:
                     reason = ''
                 if token and len(group) == 1:
                     self.seen.setdefault(key, token)
-                result.append({'id': stable_id, 'identity': token, 'company': company,
-                               'title': title, 'can_continue': not reason, 'reason': reason or '已放行、材料齐'})
+                row = {'id': stable_id, 'identity': token, 'company': company,
+                       'title': title, 'can_continue': not reason, 'reason': reason or '已放行、材料齐'}
+                if not reason and 'email_application' in role:
+                    row['email_application'] = project_email_application(role['email_application'])
+                result.append(row)
             return {'available': True, 'source': source, 'roles': result, 'reason': ''}
