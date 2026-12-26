@@ -830,9 +830,14 @@ class Store:
                     merged['interview_reply_by']=''
                     merged['date_precision'].pop('interview_reply_by',None)
             if applied and task_event and not base.get('review_only'):
+                # A repeat invitation/reminder with no new deadline is not
+                # evidence that the existing task's deadline was cancelled.
+                # An explicit user edit remains authoritative.
+                undated_repeat=bool(task and not receipt and not base.get('deadline') and 'deadline' not in safe)
+                retain_task_deadline=bool(task and (receipt or undated_repeat))
                 task={'id':notice['assessment_id'],'completed':bool(receipt),
-                    'deadline':task.get('deadline','') if receipt and task else base.get('deadline',''),
-                    'precision':task.get('precision','unknown') if receipt and task else base.get('date_precision',{}).get('deadline','unknown'),
+                    'deadline':task.get('deadline','') if retain_task_deadline else base.get('deadline',''),
+                    'precision':task.get('precision','unknown') if retain_task_deadline else base.get('date_precision',{}).get('deadline','unknown'),
                     'notice_at':notice.get('received_at','')}
                 tasks[task_key]=task
                 if not old or old['status'] in ('saved','submitted','waiting','assessment'):
@@ -843,9 +848,13 @@ class Store:
                     dated=sorted((t for t in pending if at(t['deadline'])),
                                  key=lambda t:(at(t['deadline']),len(t['deadline'])==10))
                     merged['status']='assessment' if pending else 'waiting'
-                    merged['deadline']=dated[0]['deadline'] if dated else ''
-                    merged.setdefault('date_precision',{}).pop('deadline',None)
-                    if dated:merged['date_precision']['deadline']=dated[0]['precision']
+                    # No task deadline changed in an undated repeat. In
+                    # assessment status preserve the current aggregate too,
+                    # including a manually corrected or cleared deadline.
+                    if not (undated_repeat and old and old['status']=='assessment'):
+                        merged['deadline']=dated[0]['deadline'] if dated else ''
+                        merged.setdefault('date_precision',{}).pop('deadline',None)
+                        if dated:merged['date_precision']['deadline']=dated[0]['precision']
                     merged['next_action']='待完成测评：'+', '.join(t['id'] for t in pending) if pending else '测评已完成，等待招聘方结果'
                 if receipt and old and old['status'] in ('interview','offer','closed'):
                     for field in ('status','deadline','interview_at','interview_reply_by','next_action','date_precision'):
