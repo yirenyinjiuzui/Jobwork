@@ -25,6 +25,7 @@ from urllib.parse import parse_qs, urlsplit
 import webbrowser
 
 from workbench import Store, HK, STATUS, TYPES, ProfileConflict, safe_url, normalized
+from pending_queue import PendingApplications
 
 def valid_submission_date(value):
     """Read the Hong Kong day from a stored date or offset timestamp."""
@@ -96,8 +97,9 @@ def recognize_image(data):
 
 class WorkbenchServer(ThreadingHTTPServer):
     daemon_threads=True
-    def __init__(self, address, store):
+    def __init__(self, address, store, *, pending_queue_path=None):
         self.store=store
+        self.pending_applications=PendingApplications(pending_queue_path)
         self.previews={}
         self.preview_lock=threading.Lock()
         self.check_lock=threading.Lock()
@@ -184,6 +186,8 @@ class Handler(BaseHTTPRequestHandler):
         try:
             if p.path=='/api/state':
                 self.reply(self.server.store.state())
+            elif p.path=='/api/pending-applications':
+                self.reply(self.server.pending_applications.read())
             elif p.path=='/api/history':
                 self.reply(self.server.store.history(parse_qs(p.query).get('id',[''])[0]))
             elif p.path=='/api/history/recent':
@@ -429,6 +433,8 @@ def run():
     parser.add_argument('--check',action='store_true',help='检查招聘源一次后退出')
     parser.add_argument('--interval',type=int,default=30,help='网页服务器运行时每隔多少分钟检查；0 关闭')
     parser.add_argument('--no-browser',action='store_true')
+    parser.add_argument('--pending-queue',type=Path,default=os.getenv('JOBWORK_PENDING_QUEUE') or None,
+                        help='由本地适配器维护的只读岗位清单 JSON（默认不连接）')
     args=parser.parse_args()
     if args.interval<0 or 0<args.interval<5:
         parser.error('--interval 必须为 0 或至少 5 分钟')
@@ -448,6 +454,7 @@ def run():
     try:
         store=Store(args.data)
         server.store=store
+        server.pending_applications=PendingApplications(args.pending_queue)
     except (OSError,sqlite3.Error,ValueError) as e:
         server.server_close()
         print(f'数据库初始化失败：{e}。本次监听已释放，未打开浏览器。保留原数据，核对 --data 路径及备份。',file=sys.stderr)
