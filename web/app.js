@@ -49,7 +49,7 @@ function rememberJobSourceFilter(value){
 let state=emptyState(), tab='dashboard', currentEdit=null, companyEdit=null, sourceEdit=null, search='', statusFilter='', applicationTypeFilter='', jobSearch='', jobRoute='', jobLinkFilter=readJobLinkFilter(), openOnly=true, generation=0;
 let resumeSchema, pendingInitialState;
 let profileHasChanges=null;
-let pendingQueueOpen=false, pendingQueueData=null, pendingQueueSelection=null, pendingQueueEpoch=0, pendingQueueDraft=null;
+let pendingQueueOpen=false, pendingQueueData=null, pendingQueueSelection=null, pendingQueueEpoch=0, pendingQueueDraft=null, pendingQueuePollEpoch=null;
 const pages=['dashboard','discovery','tracking','profile'];
 
 function node(tag, cls='', ...children){
@@ -244,7 +244,7 @@ function render({keepStartupNotice=false,keepPendingDraft=false}={}){
   });
   const page=({dashboard,discovery,tracking,profile}[tab])().filter(Boolean);
   const liveGrid=keepStartupNotice&&qs('#tracking-entry-grid',content);
-  const liveQueue=keepPendingDraft&&tab==='dashboard'&&pendingQueueOpen&&pendingQueueDraft&&qs('#dashboard-pending-queue-card',content);
+  const liveQueue=keepPendingDraft&&tab==='dashboard'&&pendingQueueOpen&&qs('#dashboard-pending-queue-card',content);
   const queueIndex=liveQueue?page.findIndex(child=>child.id==='dashboard-pending-queue-card'):-1;
   if(liveGrid){
     // Do not detach the notice controls: doing so loses focus/selection
@@ -257,8 +257,8 @@ function render({keepStartupNotice=false,keepPendingDraft=false}={}){
     content.insertBefore(heading,liveGrid);
     content.append(...sections);
   }else if(liveQueue&&queueIndex>=0){
-    // State polling/reloads have no new queue snapshot. Keep the actual
-    // draft controls mounted so the browser retains focus, selection and IME.
+    // State-only refreshes do not rebuild the queue; its own polling updates
+    // the source snapshot separately. Keep editor focus, selection and IME.
     // Explicit queue reads and navigation still replace or remove this card.
     for(const child of [...content.children]){
       if(child!==liveQueue)content.removeChild(child);
@@ -319,6 +319,9 @@ async function pollDashboard(){
   if((tab!=='dashboard'&&!desktopAlerts)||pendingActions||pollActive||(document.hidden&&!desktopAlerts))return;
   pollActive=true;
   const previousGeneration=generation;
+  // Read the optional source independently; a slow source must not delay
+  // normal workbench status updates or reminders.
+  const queuePoll=pollPendingQueue();
   try{
     const data=await request('/api/state');
     if((tab!=='dashboard'&&!desktopAlerts)||pendingActions||previousGeneration!==generation)return;
@@ -339,7 +342,7 @@ async function pollDashboard(){
       try{new Notification('求职工作台',{body:'有 '+additions.length+' 条新的岗位提醒，打开工作台查看。',tag:'job-workbench'});}catch{ /* In-app reminders are still available. */ }
     }
   }catch{ /* The visible workbench remains usable if a background check fails. */ }
-  finally{pollActive=false;}
+  finally{pollActive=false;await queuePoll;}
 }
 function updateClock(now=new Date()){
   qs('#clock').textContent='香港时间 '+new Intl.DateTimeFormat('zh-CN',{timeZone:'Asia/Hong_Kong',month:'long',day:'numeric',weekday:'short',hour:'2-digit',minute:'2-digit',hour12:false}).format(now);
@@ -408,19 +411,57 @@ function dashboardSubmissionActivity(now=new Date()){
     paragraph('未填写或需核对实际投递日期：'+a.unknown+' 条（不含待投递）；未来日期：'+a.future+' 条，均不计入以上统计。','meta'));
   result.id='dashboard-submission-activity';result.dataset.day=a.today;return result;
 }
-// The source remains authoritative: every explicit read and continue action
-// rereads it. No application save/import request is made from this pane.
+// The source remains authoritative: explicit actions and the dashboard
+// heartbeat read it. No application save/import request is made from this pane.
+async function fetchPendingQueue(){
+  try{
+    const data=await request('/api/pending-applications');
+    if(!Array.isArray(data?.roles)||typeof data.available!=='boolean')throw new Error('invalid queue');
+    return data;
+  }catch{
+    return {available:false,source:'',roles:[],reason:'来源无法读取；已停止办理'};
+  }
+}
+async function pollPendingQueue(){
+  const epoch=pendingQueueEpoch;
+  if(tab!=='dashboard'||!pendingQueueOpen||pendingQueueData===null||pendingQueuePollEpoch===epoch)return;
+  // Explicit reads and navigation advance the epoch. An abandoned old
+  // request can't block this panel, or release a newer poll's ownership.
+  pendingQueuePollEpoch=epoch;
+  let data;
+  try{data=await fetchPendingQueue();}
+  finally{if(pendingQueuePollEpoch===epoch)pendingQueuePollEpoch=null;}
+  // A later explicit read, close, navigation or capture wins over this poll.
+  if(epoch!==pendingQueueEpoch||!pendingQueueOpen||tab!=='dashboard')return;
+  if(JSON.stringify(data)===JSON.stringify(pendingQueueData))return;
+  const previous=pendingQueueSelection;
+  const current=data.available&&data.source===pendingQueueData.source&&
+    data.roles.find(r=>r.id===previous?.id&&r.identity===previous?.identity&&r.can_continue===true);
+  const revoked=previous&&(!current||JSON.stringify(previous)!==JSON.stringify(current));
+  pendingQueueData=data;
+  const section=qs('#dashboard-pending-queue-card',content);
+  if(revoked){
+    pendingQueueSelection=null;pendingQueueDraft=null;
+    const hadFocus=section?.contains(document.activeElement);
+    if(section)content.replaceChild(dashboardPendingQueue(),section);else render();
+    announce('原清单已更新，岗位办理条件或核对信息发生变化；已清除旧选择和未发送草稿，请重新核对。',true);
+    if(hadFocus)qs('#pending-queue-heading')?.focus({preventScroll:true});
+  }else{
+    // Only replace the status list. If the selected role hasn't changed,
+    // keep its editable draft (and the actual input nodes) mounted.
+    const oldList=section&&qs('#pending-queue-list',section);
+    if(oldList){
+      const hadFocus=oldList.contains(document.activeElement);
+      section.replaceChild(dashboardPendingQueueList(),oldList);
+      if(hadFocus)qs('#pending-queue-heading')?.focus({preventScroll:true});
+    }else render();
+  }
+}
 async function readPendingQueue(expected=null){
   const epoch=++pendingQueueEpoch;
   pendingQueueOpen=true;pendingQueueData=null;pendingQueueSelection=null;pendingQueueDraft=null;
   render();
-  let data;
-  try{
-    data=await request('/api/pending-applications');
-    if(!Array.isArray(data?.roles)||typeof data.available!=='boolean')throw new Error('invalid queue');
-  }catch{
-    data={available:false,source:'',roles:[],reason:'来源无法读取；已停止办理'};
-  }
+  const data=await fetchPendingQueue();
   if(epoch!==pendingQueueEpoch||!pendingQueueOpen||tab!=='dashboard')return;
   pendingQueueData=data;
   if(expected){
@@ -464,24 +505,28 @@ function pendingEmailPreparation(source, role){
     const body=field('pending-mail','body','英文正文（可编辑）',{kind:'textarea',value:draft.body,full:true,maxLength:4000});
     qs('input',subject).addEventListener('input',()=>{draft.subject=qs('input',subject).value;});
     qs('textarea',body).addEventListener('input',()=>{draft.body=qs('textarea',body).value;});
-    fields.push(paragraph('仅草稿，未发送、未提交。请替换署名并核对实际附件；刷新清单、另选岗位或离开总览会清除本次草稿。','meta'),subject,body);
+    fields.push(paragraph('仅草稿，未发送、未提交。请替换署名并核对实际附件；刷新清单、另选岗位、离开总览或原方撤回/改变本岗核对信息会清除本次草稿。','meta'),subject,body);
   }
   return node('div','details',node('h3','','邮件申请核对'),fields);
 }
-function dashboardPendingQueue(){
+function dashboardPendingQueueList(){
   const data=pendingQueueData;
-  const opened=pendingQueueSelection;
-  const body=data===null?[paragraph('正在读取原岗位清单；暂不可办理。','meta')]:
+  const listBody=data===null?[paragraph('正在读取原岗位清单；暂不可办理。','meta')]:
     !data.available?[empty(data.reason||'来源未连接；暂不可办理。')]:
     [paragraph('来源：'+data.source+' · '+data.roles.length+' 个岗位 · '+data.roles.filter(r=>r.can_continue===true).length+' 个可继续','meta'),
     data.roles.length?list(data.roles.map(role=>row([
       node('strong','',role.company||'公司待核实'),' · ',role.title||'岗位待核实',
       shortMeta(data.source+' / '+role.id),badge(role.reason,role.can_continue===true?'active':'closed')],
-      role.can_continue===true?btn('继续办理',()=>readPendingQueue({source:data.source,id:role.id,identity:role.identity}),'small'):null))):empty('该来源暂无岗位。'),
-    opened?node('div','details',node('h3','','已核对原岗位'),paragraph(data.source+' / '+opened.id+' · '+opened.company+' · '+opened.title),
-      paragraph('可以准备下一步。仍须人工核对材料与投递入口；未新增或更新台账，也没有发送、提交申请。','meta'),pendingEmailPreparation(data.source,opened)):null];
-  const section=card('待投递',paragraph('只读查看原清单，刷新后以来源当前状态为准。','meta'),
-    node('div','actions',btn('刷新清单',()=>readPendingQueue(),'small'),btn('返回总览',closePendingQueue,'small')),body);
+      role.can_continue===true?btn('继续办理',()=>readPendingQueue({source:data.source,id:role.id,identity:role.identity}),'small'):null))):empty('该来源暂无岗位。')];
+  const result=node('div','',listBody);result.id='pending-queue-list';return result;
+}
+function dashboardPendingQueue(){
+  const data=pendingQueueData;
+  const opened=pendingQueueSelection;
+  const body=opened?node('div','details',node('h3','','已核对原岗位'),paragraph(data.source+' / '+opened.id+' · '+opened.company+' · '+opened.title),
+      paragraph('可以准备下一步。仍须人工核对材料与投递入口；未新增或更新台账，也没有发送、提交申请。','meta'),pendingEmailPreparation(data.source,opened)):null;
+  const section=card('待投递',paragraph('只读查看原清单；页面开启时随工作台轮询自动同步，也可手动刷新。','meta'),
+    node('div','actions',btn('刷新清单',()=>readPendingQueue(),'small'),btn('返回总览',closePendingQueue,'small')),dashboardPendingQueueList(),body);
   section.id='dashboard-pending-queue-card';
   const heading=qs('h2',section);heading.id='pending-queue-heading';heading.tabIndex=-1;
   return section;
