@@ -111,6 +111,9 @@ try {
     ['K01','ready',true],['K02','in_progress',true],['K03','done',true],['K04','ready',false]
   ].map(([id,status,materials_ready])=>({id,status,materials_ready,identity:'fixture-'+id,company:'Fictional Lab',title:'Intern '+id,source_valid:true}))};
   const writeQueue=()=>fs.writeFileSync(queuePath,JSON.stringify(queue));
+  queue.roles[0].email_application={recipient:'hiring@example.invalid',recipient_verified:true,
+    resume_version:'English CV v2',resume_attachment:'CV-v2.pdf',
+    required_attachments:[{filename:'CV-v2.pdf',verified:true},{filename:'Transcript.pdf',verified:true}]};
   writeQueue();
   await queueClick('刷新清单');
   assert.match(contentNode.textContent,/4 个岗位 · 1 个可继续/);
@@ -118,6 +121,41 @@ try {
   await queueClick('继续办理');
   assert.match(contentNode.textContent,/已核对原岗位/);
   assert.match(contentNode.textContent,/DEMO \/ K01/);
+  assert.match(contentNode.textContent,/hiring@example.invalid/);
+  assert.match(contentNode.textContent,/English CV v2/);
+  assert.match(contentNode.textContent,/Transcript.pdf/);
+  await queueClick('核对并生成英文邮件草稿');
+  assert.match(contentNode.textContent,/未发送/);
+  assert.match(byid('pending-mail-subject').value,/Intern K01/);
+  assert.match(byid('pending-mail-body').value,/Fictional Lab/);
+  byid('pending-mail-body').value='Edited fictional email';
+  byid('pending-mail-body').handlers.input();
+  await run('refresh()');
+  assert.equal(byid('pending-mail-body').value,'Edited fictional email');
+  assert.equal((await run("request('/api/state')")).applications.length,0);
+  // Changing the recipient before generation must not silently substitute it.
+  await queueClick('继续办理');
+  queue.roles[0].email_application.recipient='different@example.invalid';writeQueue();
+  await queueClick('核对并生成英文邮件草稿');
+  assert.equal(document.querySelector('#pending-mail-body'),undefined);
+  assert.match(contentNode.textContent,/different@example.invalid/);
+  queue.roles[0].email_application.resume_version='English CV v3';writeQueue();
+  await queueClick('核对并生成英文邮件草稿');
+  assert.equal(document.querySelector('#pending-mail-body'),undefined);
+  assert.match(contentNode.textContent,/English CV v3/);
+  await queueClick('核对并生成英文邮件草稿');
+  assert.match(byid('pending-mail-body').value,/Fictional Lab/);
+  await queueClick('继续办理');
+  queue.roles[0].email_application.required_attachments[1].verified=false;writeQueue();
+  await queueClick('核对并生成英文邮件草稿');
+  assert.equal(document.querySelector('#pending-mail-body'),undefined);
+  assert.equal(queueButton('核对并生成英文邮件草稿'),undefined);
+  assert.match(contentNode.textContent,/附件/);
+  // A new selection with no email metadata cannot retain a previous draft.
+  delete queue.roles[0].email_application;writeQueue();
+  await queueClick('继续办理');
+  assert.match(contentNode.textContent,/尚未提供邮件申请核对信息/);
+  assert.equal(document.querySelector('#pending-mail-body'),undefined);
   queue.roles[0].status='done';writeQueue();
   // A still-visible continue button must recheck current upstream status.
   await queueClick('继续办理');

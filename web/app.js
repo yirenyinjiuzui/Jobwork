@@ -49,7 +49,7 @@ function rememberJobSourceFilter(value){
 let state=emptyState(), tab='dashboard', currentEdit=null, companyEdit=null, sourceEdit=null, search='', statusFilter='', applicationTypeFilter='', jobSearch='', jobRoute='', jobLinkFilter=readJobLinkFilter(), openOnly=true, generation=0;
 let resumeSchema, pendingInitialState;
 let profileHasChanges=null;
-let pendingQueueOpen=false, pendingQueueData=null, pendingQueueSelection=null, pendingQueueEpoch=0;
+let pendingQueueOpen=false, pendingQueueData=null, pendingQueueSelection=null, pendingQueueEpoch=0, pendingQueueDraft=null;
 const pages=['dashboard','discovery','tracking','profile'];
 
 function node(tag, cls='', ...children){
@@ -221,7 +221,7 @@ function setTab(next, focus=true){
   if(!pages.includes(next))return;
   if(tab==='profile'&&(next==='profile'||!allowProfileExit()))return;
   if(tab==='dashboard'&&next!=='dashboard'){
-    pendingQueueOpen=false;pendingQueueEpoch++;pendingQueueData=null;pendingQueueSelection=null;
+    pendingQueueOpen=false;pendingQueueEpoch++;pendingQueueData=null;pendingQueueSelection=null;pendingQueueDraft=null;
   }
   tab=next;
   if(location.hash!=='#'+next)location.hash=next;
@@ -399,7 +399,7 @@ function dashboardSubmissionActivity(now=new Date()){
 // rereads it. No application save/import request is made from this pane.
 async function readPendingQueue(expected=null){
   const epoch=++pendingQueueEpoch;
-  pendingQueueOpen=true;pendingQueueData=null;pendingQueueSelection=null;
+  pendingQueueOpen=true;pendingQueueData=null;pendingQueueSelection=null;pendingQueueDraft=null;
   render();
   let data;
   try{
@@ -412,15 +412,48 @@ async function readPendingQueue(expected=null){
   pendingQueueData=data;
   if(expected){
     const role=data.available&&data.source===expected.source&&data.roles.find(r=>r.id===expected.id&&r.identity===expected.identity);
-    if(role?.can_continue===true)pendingQueueSelection=role;
-    else announce('来源、岗位身份或办理条件已变化；未继续办理。',true);
+    if(role?.can_continue===true){
+      pendingQueueSelection=role;
+      if(expected.mailFingerprint){
+        const mail=role.email_application;
+        if(mail?.can_prepare===true&&mail.fingerprint===expected.mailFingerprint){
+          pendingQueueDraft={
+            subject:'Application for '+role.title,
+            body:'Dear Hiring Team,\n\nI am writing to apply for the '+role.title+' position at '+role.company+'. Please find my CV'+(mail.attachments.length>1?' and the requested documents':'')+' attached.\n\nThank you for considering my application.\n\nBest regards,\n[Your name]'
+          };
+        }else announce('收件人、简历版本或附件核对结果已变化；请重新核对，未生成草稿。',true);
+      }
+    }else announce('来源、岗位身份或办理条件已变化；未继续办理。',true);
   }
   render();
   qs('#pending-queue-heading')?.focus({preventScroll:true});
 }
 function closePendingQueue(){
-  pendingQueueEpoch++;pendingQueueOpen=false;pendingQueueData=null;pendingQueueSelection=null;
+  pendingQueueEpoch++;pendingQueueOpen=false;pendingQueueData=null;pendingQueueSelection=null;pendingQueueDraft=null;
   render();qs('#dashboard-pending-queue')?.focus({preventScroll:true});
+}
+function pendingEmailPreparation(source, role){
+  const mail=role.email_application;
+  if(!mail)return paragraph('原方尚未提供邮件申请核对信息；不生成邮件草稿。','meta');
+  if(mail.can_prepare!==true)return paragraph(mail.reason||'邮件申请信息待核实；不生成邮件草稿。','meta');
+  const fields=[
+    paragraph('收件人：'+mail.recipient),
+    paragraph('简历版本：'+mail.resume_version+' · '+mail.resume_attachment),
+    paragraph('必需附件（原方确认）：'+mail.attachments.join('、')),
+    paragraph('仅显示原方的核对结果，工作台不会读取或附加文件。请确认实际收件人及文件后手工发送。','meta')
+  ];
+  if(!pendingQueueDraft)fields.push(btn('核对并生成英文邮件草稿',()=>readPendingQueue({
+    source,id:role.id,identity:role.identity,mailFingerprint:mail.fingerprint
+  }),'small'));
+  else{
+    const draft=pendingQueueDraft;
+    const subject=field('pending-mail','subject','英文主题（可编辑）',{value:draft.subject,full:true,maxLength:500});
+    const body=field('pending-mail','body','英文正文（可编辑）',{kind:'textarea',value:draft.body,full:true,maxLength:4000});
+    qs('input',subject).addEventListener('input',()=>{draft.subject=qs('input',subject).value;});
+    qs('textarea',body).addEventListener('input',()=>{draft.body=qs('textarea',body).value;});
+    fields.push(paragraph('仅草稿，未发送、未提交。请替换署名并核对实际附件；刷新清单、另选岗位或离开总览会清除本次草稿。','meta'),subject,body);
+  }
+  return node('div','details',node('h3','','邮件申请核对'),fields);
 }
 function dashboardPendingQueue(){
   const data=pendingQueueData;
@@ -433,7 +466,7 @@ function dashboardPendingQueue(){
       shortMeta(data.source+' / '+role.id),badge(role.reason,role.can_continue===true?'active':'closed')],
       role.can_continue===true?btn('继续办理',()=>readPendingQueue({source:data.source,id:role.id,identity:role.identity}),'small'):null))):empty('该来源暂无岗位。'),
     opened?node('div','details',node('h3','','已核对原岗位'),paragraph(data.source+' / '+opened.id+' · '+opened.company+' · '+opened.title),
-      paragraph('可以准备下一步。仍须人工核对材料与投递入口；未新增或更新台账，也没有发送、提交申请。','meta')):null];
+      paragraph('可以准备下一步。仍须人工核对材料与投递入口；未新增或更新台账，也没有发送、提交申请。','meta'),pendingEmailPreparation(data.source,opened)):null];
   const section=card('待投递',paragraph('只读查看原清单，刷新后以来源当前状态为准。','meta'),
     node('div','actions',btn('刷新清单',()=>readPendingQueue(),'small'),btn('返回总览',closePendingQueue,'small')),body);
   const heading=qs('h2',section);heading.id='pending-queue-heading';heading.tabIndex=-1;
