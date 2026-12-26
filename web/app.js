@@ -49,7 +49,7 @@ function rememberJobSourceFilter(value){
 let state=emptyState(), tab='dashboard', currentEdit=null, companyEdit=null, sourceEdit=null, search='', statusFilter='', applicationTypeFilter='', jobSearch='', jobRoute='', jobLinkFilter=readJobLinkFilter(), openOnly=true, generation=0;
 let resumeSchema, pendingInitialState;
 let profileHasChanges=null;
-let pendingQueueOpen=false, pendingQueueData=null, pendingQueueSelection=null, pendingQueueEpoch=0, pendingQueueDraft=null, pendingQueuePollActive=false;
+let pendingQueueOpen=false, pendingQueueData=null, pendingQueueSelection=null, pendingQueueEpoch=0, pendingQueueDraft=null, pendingQueuePollEpoch=null;
 const pages=['dashboard','discovery','tracking','profile'];
 
 function node(tag, cls='', ...children){
@@ -423,11 +423,14 @@ async function fetchPendingQueue(){
   }
 }
 async function pollPendingQueue(){
-  if(tab!=='dashboard'||!pendingQueueOpen||pendingQueueData===null||pendingQueuePollActive)return;
-  pendingQueuePollActive=true;
   const epoch=pendingQueueEpoch;
+  if(tab!=='dashboard'||!pendingQueueOpen||pendingQueueData===null||pendingQueuePollEpoch===epoch)return;
+  // Explicit reads and navigation advance the epoch. An abandoned old
+  // request can't block this panel, or release a newer poll's ownership.
+  pendingQueuePollEpoch=epoch;
   let data;
-  try{data=await fetchPendingQueue();}finally{pendingQueuePollActive=false;}
+  try{data=await fetchPendingQueue();}
+  finally{if(pendingQueuePollEpoch===epoch)pendingQueuePollEpoch=null;}
   // A later explicit read, close, navigation or capture wins over this poll.
   if(epoch!==pendingQueueEpoch||!pendingQueueOpen||tab!=='dashboard')return;
   if(JSON.stringify(data)===JSON.stringify(pendingQueueData))return;
