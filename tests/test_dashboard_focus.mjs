@@ -87,10 +87,11 @@ try {
     server.once('error',e=>{clearTimeout(timer);reject(e);});
     server.once('exit',status=>{clearTimeout(timer);reject(new Error('Local test server stopped ('+status+'): '+stderr));});
   });
-  let holdNextQueue=false, capturedQueue, releaseQueue;
+  let holdNextQueue=false, capturedQueue, releaseQueue, queueGets=0;
   let holdNextState=false, capturedState, releaseState;
   run=init({fetchRequest:async(p,i)=>{
     const response=await fetch(host+p,i);
+    if(p==='/api/pending-applications')queueGets++;
     if(p==='/api/state'&&holdNextState){
       holdNextState=false;
       const gate=new Promise(resolve=>{releaseState=resolve;});capturedState();
@@ -176,6 +177,92 @@ try {
   await run('pollDashboard()');
   assert.equal(document.activeElement,byid('pending-mail-subject'),'poll must keep the newly focused editor');
   assert.equal(byid('pending-mail-body').value,'ABCTYZ');
+
+  // The original ledger alone changes: no workbench mutation, no explicit
+  // refresh. The existing dashboard heartbeat must reflect the source.
+  const liveBody=byid('pending-mail-body');
+  liveBody.focus();
+  liveBody.selectionStart=1;liveBody.selectionEnd=4;
+  queue.roles[2].status='paused';writeQueue();
+  await run('pollDashboard()');
+  assert.match(contentNode.textContent,/暂缓/,'independent upstream status must sync during poll');
+  assert.equal(byid('pending-mail-body'),liveBody,'unrelated source change must keep editor mounted');
+  assert.equal(document.activeElement,liveBody);
+  assert.equal(liveBody.selectionStart,1);assert.equal(liveBody.selectionEnd,4);
+  assert.equal(liveBody.value,'ABCTYZ');
+  queue.roles[2].status='done';
+  queue.roles[0].status='done';writeQueue();
+  await run('pollDashboard()');
+  assert.match(contentNode.textContent,/4 个岗位 · 0 个可继续/);
+  assert.equal(queueButton('继续办理'),undefined);
+  assert.equal(document.querySelector('#pending-mail-body'),undefined,'done role must invalidate stale draft');
+  assert.doesNotMatch(contentNode.textContent,/已核对原岗位/);
+  await run('pollDashboard()');
+  assert.match(contentNode.textContent,/4 个岗位 · 0 个可继续/);
+  assert.equal((await run("request('/api/state')")).applications.length,0);
+  queue.roles[0].status='ready';writeQueue();
+  await run('pollDashboard()');
+  assert.match(contentNode.textContent,/4 个岗位 · 1 个可继续/);
+  await queueClick('继续办理');
+  await queueClick('核对并生成英文邮件草稿');
+  // Changes to the selected role's confirmed metadata revoke the old draft.
+  const originalRecipient=queue.roles[0].email_application.recipient;
+  queue.roles[0].email_application.recipient='new@example.invalid';writeQueue();
+  await run('pollDashboard()');
+  assert.equal(document.querySelector('#pending-mail-body'),undefined);
+  assert.doesNotMatch(contentNode.textContent,/已核对原岗位/);
+  queue.roles[0].email_application.recipient=originalRecipient;writeQueue();
+  await run('pollDashboard()');
+  await queueClick('继续办理');
+  await queueClick('核对并生成英文邮件草稿');
+  fs.unlinkSync(queuePath);
+  await run('pollDashboard()');
+  assert.match(contentNode.textContent,/来源断开/);
+  assert.equal(document.querySelector('#pending-mail-body'),undefined);
+  assert.equal(queueButton('继续办理'),undefined);
+  writeQueue();
+  await run('pollDashboard()');
+  assert.match(contentNode.textContent,/4 个岗位 · 1 个可继续/);
+  // An older background result may not overwrite a newer explicit read.
+  const backgroundCaptured=new Promise(resolve=>{capturedQueue=resolve;});
+  holdNextQueue=true;
+  const slowBackground=run('pollDashboard()');
+  await backgroundCaptured;
+  // A held source request must not hold the normal state refresh; use a
+  // second heartbeat if the first state request already finished.
+  await request('/api/company',{name:'Fictional While Queue Held'});
+  // State and source polls are independent; wait on the real prior state
+  // request completion rather than relying on a time delay.
+  while(run('pollActive'))await new Promise(resolve=>setImmediate(resolve));
+  await run('pollDashboard()');
+  assert.equal(run("state.companies.some(c=>c.name==='Fictional While Queue Held')"),true);
+  queue.roles[0].status='done';writeQueue();
+  await queueClick('刷新清单');
+  releaseQueue();await slowBackground;
+  assert.match(contentNode.textContent,/4 个岗位 · 0 个可继续/);
+  queue.roles[0].status='ready';writeQueue();
+  await run('pollDashboard()');
+  await queueClick('继续办理');
+  await queueClick('核对并生成英文邮件草稿');
+  assert.match(byid('pending-mail-body').value,/Fictional Lab/);
+  // A later close and reopen also wins over an in-flight background result.
+  const closeCaptured=new Promise(resolve=>{capturedQueue=resolve;});
+  holdNextQueue=true;
+  const closingPoll=run('pollDashboard()');
+  await closeCaptured;
+  await queueClick('返回总览');
+  queue.roles[0].status='done';writeQueue();
+  await queueClick('待投递');
+  releaseQueue();await closingPoll;
+  assert.match(contentNode.textContent,/4 个岗位 · 0 个可继续/);
+  await queueClick('返回总览');
+  const closedGets=queueGets;
+  await run('pollDashboard()');
+  assert.equal(queueGets,closedGets,'closed panel must not read the external source');
+  queue.roles[0].status='ready';writeQueue();
+  await queueClick('待投递');
+  await queueClick('继续办理');
+  await queueClick('核对并生成英文邮件草稿');
 
   // Same-document capture is a real hash-change route, not a direct call to
   // the cleanup helper. Both a visible draft and an in-flight generation
