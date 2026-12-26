@@ -790,6 +790,22 @@ _MAIL_LABELS = {
 }
 
 
+def _wrapped_role_is_status(line):
+    """Don't discard a role just because it contains an assessment keyword."""
+    status, explicit, _ = _status(line)
+    if status != 'assessment':
+        return explicit
+    # A keyword such as 网测 also occurs inside 物联网测试实习生. Only
+    # suppress bare test headings and messages with an actual status cue.
+    return bool(re.fullmatch(
+        r'(?:(?:online|coding) (?:assessment|test|challenge)|hackerrank|codility|'
+        r'网测|網測|笔试|筆試|在线测评|在線測評)[.!。！:：]?', line, re.I)
+        or re.search(
+            r'\b(?:invitation|invited|deadline|due|reopened|extension|complete|please|'
+            r'instructions|reminder|scheduled|expires?|take|within|by|your|you|is|was)\b|'
+            r'邀请|邀請|通知|截止|提醒|请|請|完成|延期|安排|时间|時間', line, re.I))
+
+
 def _pasted_title_hits(text):
     """Explicit role fields in the active body, preserving real boundaries.
 
@@ -830,7 +846,7 @@ def _pasted_title_hits(text):
                 # field or an actual status sentence into a job title.
                 if (candidate and not other_field.match(candidate)
                         and not complete.fullmatch(candidate)
-                        and not _status(candidate)[1]):
+                        and not _wrapped_role_is_status(candidate)):
                     raw_value = candidate
                     quote += '\n' + candidate
             value = ' '.join(markers.sub(' ', raw_value).split())

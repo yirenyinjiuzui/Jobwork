@@ -2020,6 +2020,28 @@ class PastedRoleEvidenceAPI(unittest.TestCase):
                 if row['id'] != target['id']:
                     self.assertFalse(reopened.history(row['id']))
 
+    def test_wrapped_job_name_with_assessment_words_cannot_close_another_role(self):
+        company = 'Fictional Wrapped Job Lab'
+        app = self.post('/api/application', dict(company=company, title='Software Intern',
+            requisition='ROLE-B', status='interview', submitted_at='2026-12-01',
+            interview_at='2027-01-20 15:00', interview_reply_by='2027-01-18 14:00'))['application']
+        before = self.get('/api/state')
+        for title in ('物联网测试实习生', '互联网测试工程师', '在线测评产品经理',
+                      'Online Assessment Developer', 'Coding Test Engineer'):
+            for manual in ('', 'Software Intern'):
+                with self.subTest(title=title, manual=manual):
+                    data = dict(text=f'Company: {company}\n岗位名称：\n{title}\nJob ID: ROLE-B\n'
+                                'Your application was unsuccessful.',
+                                title=manual, received_at='2026-12-22T12:00+08:00')
+                    p = self.post('/api/notice/preview', data)
+                    self.assertIsNone(p['match']['match_id'])
+                    self.assertTrue(p['notice']['requires_review'])
+                    self.assertEqual(p['notice']['status'], 'waiting')
+                    self.assertIn(title, str(p['notice']))
+                    self.post('/api/notice/apply', dict(token=p['token'], application_id=app['id']), expect=400)
+        self.assertFalse(self.store.history(app['id']))
+        self.assertEqual(self.get('/api/state'), before)
+
     def test_wrapped_role_selection_and_scope_controls(self):
         from tracker import parse_notice
         cases = (
@@ -2040,6 +2062,11 @@ class PastedRoleEvidenceAPI(unittest.TestCase):
             ('Role:\n> Old quote\nData Intern', '', ''),
             ('Role:\nJob ID: ROLE-B', '', ''),
             ('Role:\nYour application was unsuccessful.', '', ''),
+            ('Role:\nOnline assessment invitation.', '', ''),
+            ('Role:\nYour online assessment is tomorrow.', '', ''),
+            ('Role:\n在线测评', '', ''),
+            ('Role:\n请在周五前完成网测。', '', ''),
+            ('Role:\n物联网测试实习生', '', '物联网测试实习生'),
             ('Recommended jobs\nRole: Data Intern', '', ''),
             ('Your application for the position of Software Intern was unsuccessful.', '', 'Software Intern'),
 
