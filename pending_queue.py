@@ -9,6 +9,7 @@ import json
 import re
 from pathlib import Path
 from threading import Lock
+from urllib.parse import urlsplit
 
 MAX_BYTES = 2 * 1024 * 1024
 MAX_ROLES = 10000
@@ -68,6 +69,37 @@ def project_email_application(value):
     fingerprint = hashlib.sha256(json.dumps([recipient, version, resume, names], ensure_ascii=False).encode()).hexdigest()
     return {'can_prepare': True, 'reason': '', 'recipient': recipient, 'resume_version': version,
             'resume_attachment': resume, 'attachments': names, 'fingerprint': fingerprint}
+
+
+# Only a public-looking, absolute HTTPS URL explicitly verified by the
+# upstream adapter. This is a navigation destination, never a server fetch.
+_DNS_LABEL = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?")
+_LOCAL_SUFFIXES = {'localhost', 'local', 'localdomain', 'internal', 'intranet', 'lan', 'home', 'corp', 'arpa', 'onion'}
+
+
+def project_portal_application(value):
+    blocked = {'can_open': False, 'reason': '官网申请入口待原方核实'}
+    if not isinstance(value, dict) or value.get('url_verified') is not True:
+        return blocked
+    url = value.get('url')
+    if (not isinstance(url, str) or not 0 < len(url) <= 2200
+            or not url.startswith('https://') or not re.fullmatch(r'[!-~]+', url)
+            or '\\' in url):
+        return blocked
+    try:
+        parsed = urlsplit(url)
+        host = parsed.hostname or ''
+        labels = host.split('.')
+        if (parsed.scheme != 'https' or parsed.netloc.lower() not in (host, host + ':443')
+                or parsed.username is not None or parsed.password is not None
+                or parsed.port not in (None, 443) or len(host) > 253 or len(labels) < 2
+                or any(not _DNS_LABEL.fullmatch(label) for label in labels)
+                or not re.match(r'[a-z]', labels[-1]) or labels[-1] in _LOCAL_SUFFIXES):
+            return blocked
+    except ValueError:
+        return blocked
+    return {'can_open': True, 'reason': '', 'url': url, 'host': host,
+            'fingerprint': hashlib.sha256(url.encode('ascii')).hexdigest()}
 
 
 class PendingApplications:
@@ -163,5 +195,7 @@ class PendingApplications:
                        'title': title, 'can_continue': not reason, 'reason': reason or '已放行、材料齐'}
                 if not reason and 'email_application' in role:
                     row['email_application'] = project_email_application(role['email_application'])
+                if not reason and 'portal_application' in role:
+                    row['portal_application'] = project_portal_application(role['portal_application'])
                 result.append(row)
             return {'available': True, 'source': source, 'roles': result, 'reason': ''}

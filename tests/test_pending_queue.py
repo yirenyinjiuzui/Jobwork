@@ -1,10 +1,12 @@
 """Exercise the real HTTP read-only adapter, never a real applicant ledger."""
 import json
+from http.client import HTTPConnection
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import threading
 import unittest
 from urllib.request import urlopen
+from urllib.parse import urlencode
 
 from server import WorkbenchServer
 from workbench import Store
@@ -239,6 +241,108 @@ class PendingQueue(unittest.TestCase):
         self.write(data)
         self.assertNotIn('email_application', self.read()['roles'][0])
         self.assertEqual(self.store.state(), before)
+
+    def portal_response(self, query, *, activate=True, headers_override=None):
+        # Never follow a redirect; only inspect the local response and headers.
+        conn = HTTPConnection('127.0.0.1', self.server.server_port, timeout=4)
+        try:
+            headers = {'Sec-Fetch-Mode': 'navigate', 'Sec-Fetch-Dest': 'document',
+                       'Sec-Fetch-Site': 'same-origin', 'Sec-Fetch-User': '?1'} if activate else {}
+            headers.update(headers_override or {})
+            conn.request('GET', '/api/pending-applications/open?' + urlencode(query), headers=headers)
+            response = conn.getresponse()
+            result = response.status, dict(response.getheaders()), response.read()
+            return result
+        finally:
+            conn.close()
+
+    def test_verified_portal_rechecks_same_role_and_destination(self):
+        data = fixture()
+        role = data['roles'][0]
+        url = 'https://careers.example.invalid/jobs/K01?jobId=123#apply'
+        role['portal_application'] = {'url': url, 'url_verified': True,
+                                      'private_path': '/fictional/private-resume.pdf'}
+        data['roles'][1]['portal_application'] = dict(role['portal_application'])
+        self.write(data)
+        before = self.store.state()
+        raw = self.path.read_bytes()
+        result = self.read()
+        portal = result['roles'][0]['portal_application']
+        self.assertTrue(portal['can_open'])
+        self.assertEqual(portal['url'], url)
+        self.assertEqual(portal['host'], 'careers.example.invalid')
+        self.assertNotIn('private_path', portal)
+        self.assertNotIn('portal_application', result['roles'][1])
+        query = {'source': result['source'], 'id': 'K01',
+                 'identity': result['roles'][0]['identity'], 'fingerprint': portal['fingerprint']}
+        status, headers, _ = self.portal_response(query)
+        self.assertEqual(status, 302)
+        self.assertEqual(headers.get('Location'), url)
+        self.assertEqual(headers.get('Referrer-Policy'), 'no-referrer')
+        self.assertEqual(headers.get('Cache-Control'), 'no-store')
+        # Programmatic reads and arbitrary destination/identity overrides fail closed.
+        self.assertEqual(self.portal_response(query, activate=False)[0], 403)
+        for override in [{'Sec-Fetch-User': ''}, {'Sec-Fetch-Mode': 'cors'},
+                         {'Sec-Fetch-Dest': 'empty'}, {'Sec-Fetch-Site': 'cross-site'},
+                         {'Sec-Fetch-Site': 'same-site'}]:
+            status, headers, _ = self.portal_response(query, headers_override=override)
+            self.assertEqual(status, 403)
+            self.assertNotIn('Location', headers)
+        self.assertEqual(self.portal_response(list(query.items())+[('fingerprint','wrong')])[0],400)
+        for altered in [dict(query, source='OTHER'), dict(query, id='K02'),
+                        dict(query, identity='wrong'), dict(query, fingerprint='wrong'),
+                        dict(query, url='https://other.example.invalid/jobs/3')]:
+            with self.subTest(altered=altered):
+                status, headers, _ = self.portal_response(altered)
+                self.assertIn(status, (400, 409))
+                self.assertNotIn('Location', headers)
+        self.assertEqual(self.path.read_bytes(), raw)
+        for change in [{'status': 'done'}, {'status': 'in_progress'}, {'materials_ready': False},
+                       {'source_valid': False}, {'portal_application': {'url': 'https://careers.example.invalid/jobs/K02', 'url_verified': True}},
+                       {'portal_application': {'url': url, 'url_verified': False}}]:
+            with self.subTest(change=change):
+                original = dict(role)
+                role.update(change); self.write(data)
+                status, headers, _ = self.portal_response(query)
+                self.assertEqual(status, 409)
+                self.assertNotIn('Location', headers)
+                role.clear(); role.update(original); self.write(data)
+        data['source'] = 'OTHER';self.write(data)
+        self.assertEqual(self.portal_response(query)[0], 409)
+        data['source'] = 'DEMO';self.write(data)
+        self.path.unlink()
+        self.assertEqual(self.portal_response(query)[0], 409)
+        self.write(data)
+        role['identity'] = 'replacement'; self.write(data)
+        self.assertEqual(self.portal_response(query)[0], 409)
+        self.assertEqual(self.store.state(), before)
+
+    def test_portal_projection_rejects_unverified_unsafe_or_ambiguous_urls(self):
+        data = fixture()
+        role = data['roles'][0]
+        for value in [
+            {'url': 'https://careers.example.invalid/job', 'url_verified': 'true'},
+            {'url': 'https://careers.example.invalid/job'},
+            *[{'url': url, 'url_verified': True} for url in [
+                'http://careers.example.invalid/job', '//careers.example.invalid/job',
+                'javascript:alert(1)', 'file:///tmp/resume.pdf', 'https://user@careers.example.invalid/',
+                'https://careers.example.invalid:8080/', 'https://127.0.0.1/',
+                'https://2130706433/', 'https://0x7f.0.0.0x1/', 'https://[::1]/',
+                'https://localhost/', 'https://server.local/', 'https://intranet.internal/',
+                'https://server.home.arpa/', 'https://server.localdomain/',
+                'https://bad%2eexample.invalid/', 'https://careers.example.invalid\\evil.invalid/',
+                'https://careers.example.invalid/\nother', 'https://careers.example.invalid/space here',
+                'https://careers.example.invalid/' + 'x' * 2300,
+            ]]
+        ]:
+            with self.subTest(value=value):
+                role['portal_application'] = value;self.write(data)
+                portal = self.read()['roles'][0]['portal_application']
+                self.assertFalse(portal['can_open'])
+                self.assertNotIn('url', portal)
+                self.assertNotIn('fingerprint', portal)
+        del role['portal_application'];self.write(data)
+        self.assertNotIn('portal_application', self.read()['roles'][0])
 
     def test_missing_or_malformed_source_no_demo_fallback(self):
         self.assertFalse(self.read()['available'])
