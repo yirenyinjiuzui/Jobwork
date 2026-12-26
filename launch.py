@@ -2,7 +2,7 @@
 from pathlib import Path
 import sys
 
-REQUIRED = ("server.py", "workbench.py", "discovery.py", "tracker.py", "calendar_export.py", "location_review.py", "assessment_tasks.py",
+REQUIRED = ("server.py", "workbench.py", "discovery.py", "tracker.py", "calendar_export.py", "location_review.py", "assessment_tasks.py", "pending_queue.py",
             "web/index.html", "web/app.js", "web/style.css", "extension/demo-form.html",
             "extension/demo-form.css")
 
