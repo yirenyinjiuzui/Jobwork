@@ -49,6 +49,7 @@ function rememberJobSourceFilter(value){
 let state=emptyState(), tab='dashboard', currentEdit=null, companyEdit=null, sourceEdit=null, search='', statusFilter='', applicationTypeFilter='', jobSearch='', jobRoute='', jobLinkFilter=readJobLinkFilter(), openOnly=true, generation=0;
 let resumeSchema, pendingInitialState;
 let profileHasChanges=null;
+let pendingQueueOpen=false, pendingQueueData=null, pendingQueueSelection=null, pendingQueueEpoch=0;
 const pages=['dashboard','discovery','tracking','profile'];
 
 function node(tag, cls='', ...children){
@@ -219,6 +220,9 @@ function allowProfileExit(){
 function setTab(next, focus=true){
   if(!pages.includes(next))return;
   if(tab==='profile'&&(next==='profile'||!allowProfileExit()))return;
+  if(tab==='dashboard'&&next!=='dashboard'){
+    pendingQueueOpen=false;pendingQueueEpoch++;pendingQueueData=null;pendingQueueSelection=null;
+  }
   tab=next;
   if(location.hash!=='#'+next)location.hash=next;
   clearMessages();render();
@@ -391,6 +395,50 @@ function dashboardSubmissionActivity(now=new Date()){
     paragraph('未填写或需核对实际投递日期：'+a.unknown+' 条（不含待投递）；未来日期：'+a.future+' 条，均不计入以上统计。','meta'));
   result.id='dashboard-submission-activity';result.dataset.day=a.today;return result;
 }
+// The source remains authoritative: every explicit read and continue action
+// rereads it. No application save/import request is made from this pane.
+async function readPendingQueue(expected=null){
+  const epoch=++pendingQueueEpoch;
+  pendingQueueOpen=true;pendingQueueData=null;pendingQueueSelection=null;
+  render();
+  let data;
+  try{
+    data=await request('/api/pending-applications');
+    if(!Array.isArray(data?.roles)||typeof data.available!=='boolean')throw new Error('invalid queue');
+  }catch{
+    data={available:false,source:'',roles:[],reason:'来源无法读取；已停止办理'};
+  }
+  if(epoch!==pendingQueueEpoch||!pendingQueueOpen||tab!=='dashboard')return;
+  pendingQueueData=data;
+  if(expected){
+    const role=data.available&&data.source===expected.source&&data.roles.find(r=>r.id===expected.id&&r.identity===expected.identity);
+    if(role?.can_continue===true)pendingQueueSelection=role;
+    else announce('来源、岗位身份或办理条件已变化；未继续办理。',true);
+  }
+  render();
+  qs('#pending-queue-heading')?.focus({preventScroll:true});
+}
+function closePendingQueue(){
+  pendingQueueEpoch++;pendingQueueOpen=false;pendingQueueData=null;pendingQueueSelection=null;
+  render();qs('#dashboard-pending-queue')?.focus({preventScroll:true});
+}
+function dashboardPendingQueue(){
+  const data=pendingQueueData;
+  const opened=pendingQueueSelection;
+  const body=data===null?[paragraph('正在读取原岗位清单；暂不可办理。','meta')]:
+    !data.available?[empty(data.reason||'来源未连接；暂不可办理。')]:
+    [paragraph('来源：'+data.source+' · '+data.roles.length+' 个岗位 · '+data.roles.filter(r=>r.can_continue===true).length+' 个可继续','meta'),
+    data.roles.length?list(data.roles.map(role=>row([
+      node('strong','',role.company||'公司待核实'),' · ',role.title||'岗位待核实',
+      shortMeta(data.source+' / '+role.id),badge(role.reason,role.can_continue===true?'active':'closed')],
+      role.can_continue===true?btn('继续办理',()=>readPendingQueue({source:data.source,id:role.id,identity:role.identity}),'small'):null))):empty('该来源暂无岗位。'),
+    opened?node('div','details',node('h3','','已核对原岗位'),paragraph(data.source+' / '+opened.id+' · '+opened.company+' · '+opened.title),
+      paragraph('可以准备下一步。仍须人工核对材料与投递入口；未新增或更新台账，也没有发送、提交申请。','meta')):null];
+  const section=card('待投递',paragraph('只读查看原清单，刷新后以来源当前状态为准。','meta'),
+    node('div','actions',btn('刷新清单',()=>readPendingQueue(),'small'),btn('返回总览',closePendingQueue,'small')),body);
+  const heading=qs('h2',section);heading.id='pending-queue-heading';heading.tabIndex=-1;
+  return section;
+}
 function dashboard(){
   const active=state.applications.filter(a=>!['closed','offer','saved'].includes(a.status)).length;
   const unread=[...state.notifications.filter(n=>!n.read),...(state.older_unread_notifications||[])];
@@ -415,7 +463,8 @@ function dashboard(){
   if(followUpLink){followUpLink.id='dashboard-hidden-followups';followUpLink.dataset.dashboardTodo='true';}
   const taskCard=card('优先处理',paragraph('根据记录里的日期和当前状态安排，等回复的岗位无需反复翻查。','meta'),followUpLink?node('div','actions',followUpLink):null,taskRows.length?list(taskRows.slice(0,8)):empty('暂无需要处理的事项。添加投递记录，或导入一封网测、面试通知。'),todos.length>8?dashboardOverflow('dashboard-more-todos','其余 '+(todos.length-8)+' 条待办',list(taskRows.slice(8))):null);
   const heading=qs('h2',taskCard);heading.id='dashboard-todo-heading';heading.tabIndex=-1;
-  return [head('工作台 / 01','今天先做什么','开招、网测、面试与下一步放在同一个地方。',[btn('+ 记一笔投递',()=>{currentEdit=null;goTrack(null);queueMicrotask(()=>qs('#editor')?.scrollIntoView());},'primary')]),counts,node('div','grid',taskCard,card('岗位提醒',paragraph('首次成功检查只建立基线，以后发现新岗位或重新开放时，会在这里提示。启动本机程序后才会轮询。','meta'),typeof Notification!=='undefined'&&!desktopAlerts?btn('开启桌面提醒（本页）',enableDesktopAlerts,'small'):null,alertRows.length?list(alertRows.slice(0,12)):empty('还没有开招提醒。请先在「公司与岗位」添加招聘来源。'),alertRows.length>12?dashboardOverflow('dashboard-more-alerts','其余 '+(alertRows.length-12)+' 条提醒',list(alertRows.slice(12))):null,unreadCount>unread.length?paragraph('还有 '+(unreadCount-unread.length)+' 条较早未读提醒；标记当前未读后可继续查看。','meta'):null,unreadCount&&latestAlertId?node('div','actions',btn('全部标为已读',()=>mutate('/api/notifications/read',{through_id:latestAlertId},'已标记本批提醒为已读。'),'small')):null)),state.applications.length?dashboardSubmissionActivity():null,state.applications.length===0?card('先试用模拟数据',paragraph('不会读取真实邮箱，也不会联系招聘方。'),btn('载入演示记录',()=>mutate('/api/demo',{},'演示记录已加载。'))):null];
+  const pendingButton=btn('待投递',()=>readPendingQueue(),'primary');pendingButton.id='dashboard-pending-queue';
+  return [head('工作台 / 01','今天先做什么','开招、网测、面试与下一步放在同一个地方。',[pendingButton,btn('+ 记一笔投递',()=>{currentEdit=null;goTrack(null);queueMicrotask(()=>qs('#editor')?.scrollIntoView());},'primary')]),counts,pendingQueueOpen?dashboardPendingQueue():null,node('div','grid',taskCard,card('岗位提醒',paragraph('首次成功检查只建立基线，以后发现新岗位或重新开放时，会在这里提示。启动本机程序后才会轮询。','meta'),typeof Notification!=='undefined'&&!desktopAlerts?btn('开启桌面提醒（本页）',enableDesktopAlerts,'small'):null,alertRows.length?list(alertRows.slice(0,12)):empty('还没有开招提醒。请先在「公司与岗位」添加招聘来源。'),alertRows.length>12?dashboardOverflow('dashboard-more-alerts','其余 '+(alertRows.length-12)+' 条提醒',list(alertRows.slice(12))):null,unreadCount>unread.length?paragraph('还有 '+(unreadCount-unread.length)+' 条较早未读提醒；标记当前未读后可继续查看。','meta'):null,unreadCount&&latestAlertId?node('div','actions',btn('全部标为已读',()=>mutate('/api/notifications/read',{through_id:latestAlertId},'已标记本批提醒为已读。'),'small')):null)),state.applications.length?dashboardSubmissionActivity():null,state.applications.length===0?card('先试用模拟数据',paragraph('不会读取真实邮箱，也不会联系招聘方。'),btn('载入演示记录',()=>mutate('/api/demo',{},'演示记录已加载。'))):null];
 }
 function inferHK(loc){return /香港|hong\s*kong|\bHKSAR\b|\bHK\b|Kowloon|九龍|九龙/i.test(loc||'');}
 function mainlandCandidate(loc){

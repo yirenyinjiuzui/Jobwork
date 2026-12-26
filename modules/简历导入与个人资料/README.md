@@ -15,6 +15,7 @@
 - [web/index.html](../../web/index.html)
 - [web/style.css](../../web/style.css)
 - [server.py](../../server.py)
+- [pending_queue.py](../../pending_queue.py)
 - [workbench.py](../../workbench.py)
 - [docs/demo/profile-320.png](../../docs/demo/profile-320.png)
 - [docs/demo/profile-390.png](../../docs/demo/profile-390.png)
