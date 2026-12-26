@@ -34,6 +34,10 @@ class PendingApplications:
         # Ephemeral safety guard, never a second persistent ledger. A changed
         # identity for a seen key is not silently approved by another refresh.
         self.seen = {}
+        # Reverse guard: one upstream identity must never acquire a different
+        # stable ID within the same source. None is a latched ambiguity, not
+        # an unobserved identity; a later snapshot cannot silently resolve it.
+        self.seen_identity = {}
 
     def read(self):
         def unavailable(reason):
@@ -66,6 +70,19 @@ class PendingApplications:
             except (OSError, UnicodeError, ValueError, RecursionError):
                 return unavailable('来源断开或清单无法核实；已停止办理')
 
+            # Register all observed associations before authorizing any row,
+            # including a multi-ID snapshot. Do not key this guard by the
+            # display fingerprint: company/title edits must not hide renumbering.
+            for identity, ids in identity_keys.items():
+                identity_key = (source, identity)
+                if len(ids) != 1:
+                    self.seen_identity[identity_key] = None
+                else:
+                    stable_id = next(iter(ids))
+                    previous_id = self.seen_identity.setdefault(identity_key, stable_id)
+                    if previous_id != stable_id:
+                        self.seen_identity[identity_key] = None
+
             result = []
             for stable_id, group in grouped.items():
                 role = group[0]
@@ -77,6 +94,8 @@ class PendingApplications:
                     reason = '身份冲突：来源编号重复'
                 elif identity and len(identity_keys[identity])>1:
                     reason = '身份冲突：同一岗位身份对应多个编号'
+                elif identity and self.seen_identity[(source, identity)] is None:
+                    reason = '身份冲突：同一岗位身份曾对应多个编号'
                 elif not token:
                     reason = '身份不明'
                 elif previous is not None and previous != token:

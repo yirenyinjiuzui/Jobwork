@@ -142,6 +142,15 @@ try {
   await queueClick('刷新清单');
   assert.match(contentNode.textContent,/身份冲突/);
   assert.equal(queueButton('继续办理'),undefined);
+  // The previously completed K01 cannot reappear as ready under a new ID.
+  queue.roles[0].identity='fixture-K01';queue.roles[0].id='K05';writeQueue();
+  await queueClick('刷新清单');
+  assert.match(contentNode.textContent,/4 个岗位 · 0 个可继续/);
+  assert.match(contentNode.textContent,/身份冲突/);
+  assert.equal(queueButton('继续办理'),undefined);
+  await queueClick('刷新清单');
+  assert.equal(queueButton('继续办理'),undefined);
+  assert.equal((await run("request('/api/state')")).applications.length,0);
   fs.unlinkSync(queuePath);
   await queueClick('刷新清单');
   assert.match(contentNode.textContent,/来源断开/);

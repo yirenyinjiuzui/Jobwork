@@ -103,6 +103,66 @@ class PendingQueue(unittest.TestCase):
         self.assertIn('身份冲突', info['roles'][1]['reason'])
         self.assertEqual(info['roles'][2]['reason'], '身份不明')
 
+    def test_seen_identity_renumbered_across_snapshots_stays_blocked(self):
+        data = fixture()
+        original = dict(data['roles'][0], status='done')
+        data['roles'] = [original]
+        self.write(data)
+        first = self.read()
+        self.assert_allowed(first, [])
+        self.assertEqual(first['roles'][0]['reason'], '已办')
+        state_before = self.store.state()
+        data['roles'] = [dict(original, id='K05', status='ready')]
+        self.write(data)
+        expected_bytes = self.path.read_bytes()
+        for _ in range(2):
+            info = self.read()
+            self.assertEqual(info['roles'][0]['identity'], first['roles'][0]['identity'])
+            self.assert_allowed(info, [])
+            self.assertIn('身份冲突', info['roles'][0]['reason'])
+        self.path.unlink()
+        self.assertFalse(self.read()['available'])
+        self.write(data)
+        self.assert_allowed(self.read(), [])
+        self.assertEqual(self.path.read_bytes(), expected_bytes)
+        self.assertEqual(self.store.state(), state_before)
+        # No ambiguous identity becomes eligible merely by returning to its old ID.
+        data['roles'] = [dict(original, status='ready'), fixture()['roles'][1]]
+        data['roles'][1]['status'] = 'ready'
+        self.write(data)
+        self.assert_allowed(self.read(), ['K02'])
+        self.assertIn('身份冲突', self.read()['roles'][0]['reason'])
+
+    def test_identity_renumbering_uses_raw_identity_and_source_namespace(self):
+        data = fixture()
+        original = data['roles'][0]
+        data['roles'] = [original]
+        self.write(data)
+        self.assert_allowed(self.read(), ['K01'])
+        # Same identity remains a conflict even if title/company changed with ID.
+        data['roles'] = [dict(original, id='K05', title='Renamed Intern', company='Renamed Lab')]
+        self.write(data)
+        self.assert_allowed(self.read(), [])
+        self.assertIn('身份冲突', self.read()['roles'][0]['reason'])
+        # Another source is an independent namespace; exact same ID and identity are valid.
+        data['source'] = 'DEMO-OTHER'
+        self.write(data)
+        self.assert_allowed(self.read(), ['K05'])
+        data['source'] = 'DEMO'
+        self.write(data)
+        self.assert_allowed(self.read(), [])
+
+    def test_ambiguous_snapshot_cannot_be_resolved_by_dropping_one_id(self):
+        data = fixture()
+        original = data['roles'][0]
+        data['roles'] = [original, dict(original, id='K05')]
+        self.write(data)
+        self.assert_allowed(self.read(), [])
+        data['roles'] = [data['roles'][1]]
+        self.write(data)
+        self.assert_allowed(self.read(), [])
+        self.assertIn('身份冲突', self.read()['roles'][0]['reason'])
+
     def test_missing_or_malformed_source_no_demo_fallback(self):
         self.assertFalse(self.read()['available'])
         self.path.write_text('{"version":1,"source":"DEMO","roles":', encoding='utf-8')
