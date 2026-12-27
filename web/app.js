@@ -49,7 +49,7 @@ function rememberJobSourceFilter(value){
 let state=emptyState(), tab='dashboard', currentEdit=null, companyEdit=null, sourceEdit=null, search='', statusFilter='', applicationTypeFilter='', jobSearch='', jobRoute='', jobLinkFilter=readJobLinkFilter(), openOnly=true, generation=0;
 let resumeSchema, pendingInitialState;
 let profileHasChanges=null;
-let pendingQueueOpen=false, pendingQueueData=null, pendingQueueSelection=null, pendingQueueEpoch=0, pendingQueueDraft=null, pendingQueuePollEpoch=null;
+let pendingQueueOpen=false, pendingQueueData=null, pendingQueueSelection=null, pendingQueueEpoch=0, pendingQueueDraft=null, pendingQueuePollEpoch=null, pendingQueueReadyOnly=false;
 const pages=['dashboard','discovery','tracking','profile'];
 
 function node(tag, cls='', ...children){
@@ -219,7 +219,7 @@ function allowProfileExit(){
   return true;
 }
 function resetPendingQueue(){
-  pendingQueueEpoch++;pendingQueueOpen=false;pendingQueueData=null;pendingQueueSelection=null;pendingQueueDraft=null;
+  pendingQueueEpoch++;pendingQueueOpen=false;pendingQueueData=null;pendingQueueSelection=null;pendingQueueDraft=null;pendingQueueReadyOnly=false;
 }
 function setTab(next, focus=true){
   if(!pages.includes(next))return;
@@ -519,15 +519,28 @@ function pendingPortalPreparation(source, role){
     paragraph('主动打开时再次核对原岗位、办理条件和入口。仅打开网页，不自动填表、上传或提交；请在官网人工核对。','meta'),
     link('打开已核官网','/api/pending-applications/open?'+query.toString(),'btn small'));
 }
+function togglePendingQueueReadyOnly(){
+  pendingQueueReadyOnly=!pendingQueueReadyOnly;
+  const toggle=qs('#pending-queue-ready-only');
+  if(toggle)toggle.setAttribute('aria-pressed',String(pendingQueueReadyOnly));
+  const section=qs('#dashboard-pending-queue-card',content);
+  const oldList=section&&qs('#pending-queue-list',section);
+  // Filtering is only a view of the existing read-only snapshot. Keep the
+  // current selection and editable draft mounted; no new request or record.
+  if(oldList)section.replaceChild(dashboardPendingQueueList(),oldList);
+}
 function dashboardPendingQueueList(){
   const data=pendingQueueData;
+  const ready=data?.roles.filter(r=>r.can_continue===true)||[];
+  const visible=pendingQueueReadyOnly?ready:data?.roles||[];
   const listBody=data===null?[paragraph('正在读取原岗位清单；暂不可办理。','meta')]:
     !data.available?[empty(data.reason||'来源未连接；暂不可办理。')]:
-    [paragraph('来源：'+data.source+' · '+data.roles.length+' 个岗位 · '+data.roles.filter(r=>r.can_continue===true).length+' 个可继续','meta'),
-    data.roles.length?list(data.roles.map(role=>row([
+    [paragraph('来源：'+data.source+' · '+data.roles.length+' 个岗位 · '+ready.length+' 个可继续','meta'),
+    pendingQueueReadyOnly?paragraph('仅显示可继续的岗位；关闭筛选可查看全部岗位及阻止原因。','meta'):null,
+    visible.length?list(visible.map(role=>row([
       node('strong','',role.company||'公司待核实'),' · ',role.title||'岗位待核实',
       shortMeta(data.source+' / '+role.id),badge(role.reason,role.can_continue===true?'active':'closed')],
-      role.can_continue===true?btn('继续办理',()=>readPendingQueue({source:data.source,id:role.id,identity:role.identity}),'small'):null))):empty('该来源暂无岗位。')];
+      role.can_continue===true?btn('继续办理',()=>readPendingQueue({source:data.source,id:role.id,identity:role.identity}),'small'):null))):empty(pendingQueueReadyOnly&&data.roles.length?'当前没有可继续的岗位。':'该来源暂无岗位。')];
   const result=node('div','',listBody);result.id='pending-queue-list';return result;
 }
 function dashboardPendingQueue(){
@@ -535,8 +548,13 @@ function dashboardPendingQueue(){
   const opened=pendingQueueSelection;
   const body=opened?node('div','details',node('h3','','已核对原岗位'),paragraph(data.source+' / '+opened.id+' · '+opened.company+' · '+opened.title),
       paragraph('可以准备下一步。仍须人工核对材料与投递入口；未新增或更新台账，也没有发送、提交申请。','meta'),pendingEmailPreparation(data.source,opened),pendingPortalPreparation(data.source,opened)):null;
+  const filter=btn('仅看可继续',null,'small view-choice');
+  filter.addEventListener('click',togglePendingQueueReadyOnly);
+  filter.id='pending-queue-ready-only';
+  filter.setAttribute('aria-controls','pending-queue-list');
+  filter.setAttribute('aria-pressed',String(pendingQueueReadyOnly));
   const section=card('待投递',paragraph('只读查看原清单；页面开启时随工作台轮询自动同步，也可手动刷新。','meta'),
-    node('div','actions',btn('刷新清单',()=>readPendingQueue(),'small'),btn('返回总览',closePendingQueue,'small')),dashboardPendingQueueList(),body);
+    node('div','actions',btn('刷新清单',()=>readPendingQueue(),'small'),filter,btn('返回总览',closePendingQueue,'small')),dashboardPendingQueueList(),body);
   section.id='dashboard-pending-queue-card';
   const heading=qs('h2',section);heading.id='pending-queue-heading';heading.tabIndex=-1;
   return section;
