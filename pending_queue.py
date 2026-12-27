@@ -34,9 +34,19 @@ def unique_object(pairs):
 _MAILBOX = re.compile(r"[A-Za-z0-9_+%'-]+(?:\.[A-Za-z0-9_+%'-]+)*@(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)+[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?")
 
 
+# DOS device names are not ordinary attachment files in the Windows
+# workflow, even with an extension. Use platform-independent validation
+# so a Linux-hosted test or adapter cannot approve them for Windows.
+_WINDOWS_DEVICE = re.compile(r"(?:CON|PRN|AUX|NUL|CONIN\$|CONOUT\$|COM[1-9¹²³]|LPT[1-9¹²³])")
+
+
 def attachment_name(value):
     name = clean_text(value)
-    return name if name and not any(c in name for c in '/\\:<>|"*?') and name not in ('.', '..') and not name.endswith('.') else ''
+    if (not name or any(c in name for c in '/\\:<>|"*?')
+            or name in ('.', '..') or name.endswith('.')):
+        return ''
+    stem = name.partition('.')[0].rstrip(' ').upper()
+    return '' if _WINDOWS_DEVICE.fullmatch(stem) else name
 
 
 def project_email_application(value):
