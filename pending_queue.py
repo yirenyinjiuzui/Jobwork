@@ -109,6 +109,9 @@ class PendingApplications:
         # Ephemeral safety guard, never a second persistent ledger. A changed
         # identity for a seen key is not silently approved by another refresh.
         self.seen = {}
+        # A stable ID observed with multiple distinct upstream identities is
+        # ambiguous even if a later snapshot drops all but one of those rows.
+        self.conflicting_ids = set()
         # Reverse guard: one upstream identity must never acquire a different
         # stable ID within the same source. None is a latched ambiguity, not
         # an unobserved identity; a later snapshot cannot silently resolve it.
@@ -166,7 +169,12 @@ class PendingApplications:
                 key = (source, stable_id)
                 previous = self.seen.get(key)
                 if len(group) != 1:
+                    identities = {clean_text(item.get('identity')) for item in group} - {''}
+                    if len(identities) > 1:
+                        self.conflicting_ids.add(key)
                     reason = '身份冲突：来源编号重复'
+                elif key in self.conflicting_ids:
+                    reason = '身份冲突：原编号曾对应多个岗位身份'
                 elif identity and len(identity_keys[identity])>1:
                     reason = '身份冲突：同一岗位身份对应多个编号'
                 elif identity and self.seen_identity[(source, identity)] is None:
