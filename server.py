@@ -188,6 +188,8 @@ class Handler(BaseHTTPRequestHandler):
                 self.reply(self.server.store.state())
             elif p.path=='/api/pending-applications':
                 self.reply(self.server.pending_applications.read())
+            elif p.path=='/api/pending-applications/open':
+                self.open_pending_application(p.query)
             elif p.path=='/api/history':
                 self.reply(self.server.store.history(parse_qs(p.query).get('id',[''])[0]))
             elif p.path=='/api/history/recent':
@@ -221,6 +223,38 @@ class Handler(BaseHTTPRequestHandler):
                 self.reply({'error':'找不到页面'},404)
         except (ValueError,TypeError) as e:
             self.reply({'error':str(e)},400)
+
+    def open_pending_application(self, query_string):
+        # Only an explicit browser navigation from the local workbench may
+        # follow this handoff. Background fetch/prefetch cannot open a portal.
+        if (self.headers.get('Sec-Fetch-Mode') != 'navigate'
+                or self.headers.get('Sec-Fetch-Dest') != 'document'
+                or self.headers.get('Sec-Fetch-Site') != 'same-origin'
+                or self.headers.get('Sec-Fetch-User') != '?1'):
+            self.reply({'error':'请在待投递面板主动点击「打开已核官网」。未打开外部网页。'},403)
+            return
+        try:
+            query = parse_qs(query_string, keep_blank_values=True,
+                             strict_parsing=True, max_num_fields=4)
+        except ValueError:
+            query = {}
+        keys = ('source','id','identity','fingerprint')
+        if set(query) != set(keys) or any(len(query[k]) != 1 or not query[k][0] for k in keys):
+            self.reply({'error':'核对参数无效；请返回待投递重新核对。'},400)
+            return
+        source, stable_id, identity, fingerprint = (query[k][0] for k in keys)
+        snapshot = self.server.pending_applications.read()
+        if snapshot['available'] and snapshot['source'] == source:
+            role = next((r for r in snapshot['roles'] if r['id'] == stable_id
+                         and r['identity'] == identity and r['can_continue']), None)
+            portal = role.get('portal_application') if role else None
+            if portal and portal['can_open'] and portal['fingerprint'] == fingerprint:
+                # The browser alone navigates after the explicit click.
+                # Never accept a destination parameter, contact the employer,
+                # fetch the URL on the server, or write an application record.
+                self.send_content(b'', 'text/plain; charset=utf-8', 302, {'Location':portal['url']})
+                return
+        self.reply({'error':'原清单、岗位办理条件或官网入口已变化；未打开外部网页。请返回待投递重新核对。'},409)
 
     @staticmethod
     def filter_application_rows(rows,query):
