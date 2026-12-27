@@ -121,6 +121,8 @@ try {
   queue.roles[0].email_application={recipient:'hiring@example.invalid',recipient_verified:true,
     resume_version:'English CV v2',resume_attachment:'CV-v2.pdf',
     required_attachments:[{filename:'CV-v2.pdf',verified:true},{filename:'Transcript.pdf',verified:true}]};
+  queue.roles[0].portal_application={url:'https://careers.example.invalid/jobs/K01?jobId=123#apply',url_verified:true};
+  queue.roles[1].portal_application={url:'https://careers.example.invalid/jobs/K02',url_verified:true};
   writeQueue();
   await queueClick('刷新清单');
   assert.match(contentNode.textContent,/4 个岗位 · 1 个可继续/);
@@ -131,6 +133,50 @@ try {
   assert.match(contentNode.textContent,/hiring@example.invalid/);
   assert.match(contentNode.textContent,/English CV v2/);
   assert.match(contentNode.textContent,/Transcript.pdf/);
+  const portalLink=()=>nodes(contentNode).find(e=>e.tagName==='a'&&e.textContent==='打开已核官网');
+  const portal=portalLink();
+  assert(portal,'verified original job must expose one portal entry');
+  assert.match(contentNode.textContent,/careers\.example\.invalid/);
+  assert.equal(portal.target,'_blank');assert.equal(portal.rel,'noopener noreferrer');
+  const handoff=new URL(portal.href,host);
+  assert.equal(handoff.origin,host);assert.equal(handoff.pathname,'/api/pending-applications/open');
+  assert.equal(handoff.searchParams.get('source'),'DEMO');assert.equal(handoff.searchParams.get('id'),'K01');
+  assert.match(handoff.searchParams.get('identity'),/^[a-f0-9]{64}$/);
+  assert.match(handoff.searchParams.get('fingerprint'),/^[a-f0-9]{64}$/);
+  assert.equal(handoff.searchParams.has('url'),false);
+  // The local Edge repro uses an encoded job title whose unbroken path
+  // overflows both desktop and narrow cards without the scoped wrap rule.
+  const longPortalUrl='https://careers.example.invalid/jobs/%E4%BA%A7%E5%93%81%E8%AE%BE%E8%AE%A1%E5%AE%9E%E4%B9%A0%E7%94%9F%E9%A6%99%E6%B8%AF%E5%8A%9E%E5%85%AC%E5%AE%A4%E6%9A%91%E6%9C%9F%E6%8B%9B%E8%81%98/J004?jobId=123#apply';
+  queue.roles[0].portal_application.url=longPortalUrl;writeQueue();
+  await queueClick('刷新清单');
+  await queueClick('继续办理');
+  const longAddress=nodes(contentNode).find(e=>e.tagName==='p'&&e.textContent.startsWith('原方已核地址：'));
+  assert(longAddress,'complete original address must be visible');
+  assert.equal(longAddress.textContent,'原方已核地址：'+longPortalUrl,'no elision or rewrite of the URL');
+  assert(longAddress.className.split(/\s+/).includes('pending-portal-address'),'long portal address needs scoped wrapping');
+  const cssResponse=await fetch(host+'/style.css');
+  assert.equal(cssResponse.status,200);
+  const css=await cssResponse.text();
+  assert.match(css,/\.pending-portal-address\s*\{[^}]*overflow-wrap\s*:\s*anywhere\s*[;}]/,'served stylesheet must wrap the address itself');
+  const longLink=portalLink();
+  assert(longLink);
+  assert.equal(longLink.target,'_blank');assert.equal(longLink.rel,'noopener noreferrer');
+  const longHandoff=new URL(longLink.href,host);
+  assert.equal(longHandoff.origin,host);assert.equal(longHandoff.pathname,handoff.pathname);
+  assert.equal(longHandoff.searchParams.get('source'),'DEMO');assert.equal(longHandoff.searchParams.get('id'),'K01');
+  assert.equal(longHandoff.searchParams.get('identity'),handoff.searchParams.get('identity'));
+  assert.notEqual(longHandoff.searchParams.get('fingerprint'),handoff.searchParams.get('fingerprint'),'changed URL must retain fresh-check fingerprinting');
+  assert.equal(longHandoff.searchParams.has('url'),false);
+  // Nothing opens automatically; when the role is withdrawn, polling removes its entry.
+  queue.roles[0].portal_application.url_verified=false;writeQueue();
+  await run('pollDashboard()');
+  assert.equal(portalLink(),undefined);
+  await queueClick('继续办理');
+  assert.equal(portalLink(),undefined);
+  queue.roles[0].portal_application.url_verified=true;writeQueue();
+  await run('pollDashboard()');
+  await queueClick('继续办理');
+  assert(portalLink());
   await queueClick('核对并生成英文邮件草稿');
   assert.match(contentNode.textContent,/未发送/);
   assert.match(byid('pending-mail-subject').value,/Intern K01/);
