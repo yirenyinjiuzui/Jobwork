@@ -514,6 +514,99 @@ try {
   await queueClick('返回总览');
   assert.equal(queueButton('刷新清单'),undefined);
 
+  // A long original queue must let the user get straight to actionable
+  // rows without changing the source, the eligibility rules or the draft.
+  const largeQueue={version:1,source:'FILTER-DEMO',roles:Array.from({length:240},(_,i)=>({
+    id:'L'+String(i+1).padStart(3,'0'),identity:'filter-fixture-'+i,company:'Fictional Queue Lab',
+    title:'Intern '+String(i+1).padStart(3,'0'),status:i%3===0?'done':i%3===1?'in_progress':'paused',
+    materials_ready:true,source_valid:true
+  }))};
+  const firstReady=largeQueue.roles[238], secondReady=largeQueue.roles[239];
+  firstReady.status=secondReady.status='ready';
+  largeQueue.roles[10].status='ready';largeQueue.roles[10].source_valid=false;
+  largeQueue.roles[11].status='ready';largeQueue.roles[11].materials_ready=false;
+  largeQueue.roles[12].status='ready';largeQueue.roles[12].identity='';
+  firstReady.email_application={recipient:'fixture@example.invalid',recipient_verified:true,
+    resume_version:'CV v1',resume_attachment:'CV.pdf',required_attachments:[{filename:'CV.pdf',verified:true}]};
+  firstReady.portal_application={url:'https://careers.example.invalid/L239',url_verified:true};
+  const writeLarge=()=>fs.writeFileSync(queuePath,JSON.stringify(largeQueue));
+  writeLarge();
+  await queueClick('待投递');
+  const visibleRows=()=>nodes(byid('pending-queue-list')).filter(e=>e.tagName==='li');
+  assert.equal(visibleRows().length,240,'baseline exposes 238 blocked rows ahead of actionable jobs');
+  assert.match(contentNode.textContent,/240 个岗位 · 2 个可继续/);
+  const filter=()=>byid('pending-queue-ready-only');
+  assert.equal(filter().attrs['aria-pressed'],'false');
+  assert.equal(filter().attrs['aria-controls'],'pending-queue-list');
+  assert.match(filter().className,/view-choice/);
+  const sourceBefore=fs.readFileSync(queuePath);
+  const getsBeforeFilter=queueGets;
+  filter().focus();await filter().handlers.click();
+  assert.equal(filter().attrs['aria-pressed'],'true');
+  assert.equal(document.activeElement,filter());
+  assert.equal(queueGets,getsBeforeFilter,'filter only changes the existing view');
+  assert.equal(visibleRows().length,2);
+  assert.match(visibleRows()[0].textContent,/L239/);
+  assert.match(visibleRows()[1].textContent,/L240/);
+  assert.match(contentNode.textContent,/240 个岗位 · 2 个可继续/);
+  assert.deepEqual(fs.readFileSync(queuePath),sourceBefore);
+  await queueClick('继续办理');
+  assert.equal(filter().attrs['aria-pressed'],'true');
+  await queueClick('核对并生成英文邮件草稿');
+  const filterEditor=byid('pending-mail-body');
+  filterEditor.value='Fictional edited message';filterEditor.handlers.input();
+  await filter().handlers.click();
+  assert.equal(visibleRows().length,240);
+  assert.equal(byid('pending-mail-body'),filterEditor);
+  assert.equal(filterEditor.value,'Fictional edited message');
+  await filter().handlers.click();
+  assert.equal(visibleRows().length,2);
+  assert.equal(byid('pending-mail-body'),filterEditor);
+  assert(portalLink());
+  secondReady.status='done';writeLarge();
+  await run('pollDashboard()');
+  assert.equal(visibleRows().length,1);
+  assert.equal(byid('pending-mail-body'),filterEditor);
+  assert.match(visibleRows()[0].textContent,/L239/);
+  firstReady.status='done';writeLarge();
+  await run('pollDashboard()');
+  assert.equal(filter().attrs['aria-pressed'],'true');
+  assert.equal(visibleRows().length,0);
+  assert.match(contentNode.textContent,/240 个岗位 · 0 个可继续/);
+  assert.match(contentNode.textContent,/当前没有可继续的岗位/);
+  assert.equal(document.querySelector('#pending-mail-body'),undefined);
+  assert.equal(portalLink(),undefined);
+  assert.equal(queueButton('继续办理'),undefined);
+  await filter().handlers.click();
+  assert.equal(visibleRows().length,240);
+  assert.match(contentNode.textContent,/已办/);
+  assert.match(contentNode.textContent,/来源失效|待核实/);
+  assert.match(contentNode.textContent,/材料不齐/);
+  assert.match(contentNode.textContent,/身份不明/);
+  await filter().handlers.click();
+  largeQueue.roles[0].status='ready';writeLarge();
+  await run('pollDashboard()');
+  assert.equal(visibleRows().length,1);
+  assert.match(visibleRows()[0].textContent,/L001/);
+  await queueClick('刷新清单');
+  assert.equal(filter().attrs['aria-pressed'],'true');
+  assert.equal(visibleRows().length,1);
+  fs.unlinkSync(queuePath);
+  await run('pollDashboard()');
+  assert.match(contentNode.textContent,/来源断开/);
+  assert.equal(visibleRows().length,0);
+  assert.equal(queueButton('继续办理'),undefined);
+  writeLarge();await run('pollDashboard()');
+  assert.equal(visibleRows().length,1);
+  assert.equal((await run("request('/api/state')")).applications.length,0);
+  assert.deepEqual(JSON.parse(fs.readFileSync(queuePath,'utf8')),largeQueue);
+  await queueClick('返回总览');
+  await queueClick('待投递');
+  assert.equal(filter().attrs['aria-pressed'],'false');
+  assert.equal(visibleRows().length,240);
+  await queueClick('返回总览');
+  fs.unlinkSync(queuePath);
+
   const company='Fictional Overflow Lab', title='Intern';
   const basics={company,title,submitted_at:'2026-12-01 09:00'};
   for(let i=1;i<=8;i++) await request('/api/application',{...basics,requisition:'VISIBLE-'+i,status:'assessment',deadline:'2099-01-01 08:00'});
