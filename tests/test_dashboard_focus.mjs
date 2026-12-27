@@ -144,6 +144,29 @@ try {
   assert.match(handoff.searchParams.get('identity'),/^[a-f0-9]{64}$/);
   assert.match(handoff.searchParams.get('fingerprint'),/^[a-f0-9]{64}$/);
   assert.equal(handoff.searchParams.has('url'),false);
+  // The local Edge repro uses an encoded job title whose unbroken path
+  // overflows both desktop and narrow cards without the scoped wrap rule.
+  const longPortalUrl='https://careers.example.invalid/jobs/%E4%BA%A7%E5%93%81%E8%AE%BE%E8%AE%A1%E5%AE%9E%E4%B9%A0%E7%94%9F%E9%A6%99%E6%B8%AF%E5%8A%9E%E5%85%AC%E5%AE%A4%E6%9A%91%E6%9C%9F%E6%8B%9B%E8%81%98/J004?jobId=123#apply';
+  queue.roles[0].portal_application.url=longPortalUrl;writeQueue();
+  await queueClick('刷新清单');
+  await queueClick('继续办理');
+  const longAddress=nodes(contentNode).find(e=>e.tagName==='p'&&e.textContent.startsWith('原方已核地址：'));
+  assert(longAddress,'complete original address must be visible');
+  assert.equal(longAddress.textContent,'原方已核地址：'+longPortalUrl,'no elision or rewrite of the URL');
+  assert(longAddress.className.split(/\s+/).includes('pending-portal-address'),'long portal address needs scoped wrapping');
+  const cssResponse=await fetch(host+'/style.css');
+  assert.equal(cssResponse.status,200);
+  const css=await cssResponse.text();
+  assert.match(css,/\.pending-portal-address\s*\{[^}]*overflow-wrap\s*:\s*anywhere\s*[;}]/,'served stylesheet must wrap the address itself');
+  const longLink=portalLink();
+  assert(longLink);
+  assert.equal(longLink.target,'_blank');assert.equal(longLink.rel,'noopener noreferrer');
+  const longHandoff=new URL(longLink.href,host);
+  assert.equal(longHandoff.origin,host);assert.equal(longHandoff.pathname,handoff.pathname);
+  assert.equal(longHandoff.searchParams.get('source'),'DEMO');assert.equal(longHandoff.searchParams.get('id'),'K01');
+  assert.equal(longHandoff.searchParams.get('identity'),handoff.searchParams.get('identity'));
+  assert.notEqual(longHandoff.searchParams.get('fingerprint'),handoff.searchParams.get('fingerprint'),'changed URL must retain fresh-check fingerprinting');
+  assert.equal(longHandoff.searchParams.has('url'),false);
   // Nothing opens automatically; when the role is withdrawn, polling removes its entry.
   queue.roles[0].portal_application.url_verified=false;writeQueue();
   await run('pollDashboard()');

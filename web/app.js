@@ -515,7 +515,7 @@ function pendingPortalPreparation(source, role){
   if(portal.can_open!==true)return paragraph(portal.reason||'官网入口待核实','meta');
   const query=new URLSearchParams({source,id:role.id,identity:role.identity,fingerprint:portal.fingerprint});
   return node('div','details',node('h3','','官网申请入口核对'),
-    paragraph('原方已核地址：'+portal.url),paragraph('目标域名：'+portal.host,'meta'),
+    paragraph('原方已核地址：'+portal.url,'muted pending-portal-address'),paragraph('目标域名：'+portal.host,'meta'),
     paragraph('主动打开时再次核对原岗位、办理条件和入口。仅打开网页，不自动填表、上传或提交；请在官网人工核对。','meta'),
     link('打开已核官网','/api/pending-applications/open?'+query.toString(),'btn small'));
 }
