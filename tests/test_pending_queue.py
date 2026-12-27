@@ -1,4 +1,5 @@
 """Exercise the real HTTP read-only adapter, never a real applicant ledger."""
+import hashlib
 import json
 from http.client import HTTPConnection
 from pathlib import Path
@@ -172,6 +173,115 @@ class PendingQueue(unittest.TestCase):
         self.write(data)
         self.assert_allowed(self.read(), [])
         self.assertIn('身份冲突', self.read()['roles'][0]['reason'])
+
+    def test_same_number_distinct_identities_stay_blocked_after_snapshot_changes(self):
+        data = fixture()
+        a = dict(data['roles'][0], status='done', identity='identity-a',
+                 email_application=email_fixture(),
+                 portal_application={'url': 'https://careers.example.invalid/jobs/A', 'url_verified': True})
+        b = dict(a, identity='identity-b', status='ready', company='Other Fictional Lab',
+                 title='Different Intern', portal_application={'url': 'https://careers.example.invalid/jobs/B',
+                                                              'url_verified': True})
+        control = dict(data['roles'][1], status='ready')
+        before = self.store.state()
+        for n, (first, second) in enumerate(((a, b), (b, a))):
+            with self.subTest(order=n):
+                source = f'DEMO-COLD-{n}'
+                data.update(source=source, roles=[first, second, control])
+                self.write(data)
+                self.assert_allowed(self.read(), ['K02'])
+                for survivor in (second, first, second):
+                    data['roles'] = [dict(survivor, status='ready'), control]
+                    self.write(data)
+                    raw = self.path.read_bytes()
+                    for _ in range(2):
+                        result = self.read()
+                        self.assert_allowed(result, ['K02'])
+                        row = result['roles'][0]
+                        self.assertIn('身份冲突', row['reason'])
+                        self.assertNotIn('email_application', row)
+                        self.assertNotIn('portal_application', row)
+                        # Even a previously constructed local link cannot open it.
+                        fingerprint = hashlib.sha256(survivor['portal_application']['url'].encode()).hexdigest()
+                        status, headers, _ = self.portal_response(
+                            {'source': source, 'id': 'K01', 'identity': row['identity'], 'fingerprint': fingerprint})
+                        self.assertEqual(status, 409)
+                        self.assertNotIn('Location', headers)
+                        self.assertEqual(self.path.read_bytes(), raw)
+                        self.assertEqual(self.store.state(), before)
+
+    def test_known_number_conflict_revokes_old_mail_and_portal_until_process_exit(self):
+        data = fixture()
+        original = dict(data['roles'][0], email_application=email_fixture(),
+                        portal_application={'url': 'https://careers.example.invalid/jobs/A', 'url_verified': True})
+        other = dict(original, identity='new-identity', status='ready')
+        control = dict(data['roles'][1], status='ready')
+        before = self.store.state()
+        data['roles'] = [original, control]
+        self.write(data)
+        first = self.read()['roles'][0]
+        self.assertTrue(first['email_application']['can_prepare'])
+        query = {'source': 'DEMO', 'id': 'K01', 'identity': first['identity'],
+                 'fingerprint': first['portal_application']['fingerprint']}
+        self.assertEqual(self.portal_response(query)[0], 302)
+        data['roles'] = [dict(original, status='done'), control]
+        self.write(data)
+        self.assert_allowed(self.read(), ['K02'])
+        data['roles'] = [dict(original, status='done'), other, control]
+        self.write(data)
+        # Observe the conflict through the actual local click route, not only polling.
+        self.assertEqual(self.portal_response(query)[0], 409)
+        self.path.unlink()
+        self.assertFalse(self.read()['available'])
+        for source, role, allowed in [('DEMO', original, ['K02']), ('DEMO', other, ['K02']),
+                                      ('DEMO-OTHER', original, ['K01', 'K02']), ('DEMO', original, ['K02'])]:
+            with self.subTest(source=source, identity=role['identity']):
+                data.update(source=source, roles=[role, control])
+                self.write(data)
+                raw = self.path.read_bytes()
+                for _ in range(2):
+                    result = self.read()
+                    self.assert_allowed(result, allowed)
+                    row = result['roles'][0]
+                    if source == 'DEMO':
+                        self.assertIn('身份冲突', row['reason'])
+                        self.assertNotIn('email_application', row)
+                        self.assertNotIn('portal_application', row)
+                        status, headers, _ = self.portal_response(query)
+                        self.assertEqual(status, 409)
+                        self.assertNotIn('Location', headers)
+                    else:
+                        self.assertTrue(row['email_application']['can_prepare'])
+                        self.assertEqual(self.portal_response(dict(query, source=source))[0], 302)
+                    self.assertEqual(self.path.read_bytes(), raw)
+                    self.assertEqual(self.store.state(), before)
+
+    def test_same_number_identical_or_unknown_identity_duplicates_can_recover(self):
+        data = fixture()
+        role = dict(data['roles'][0], email_application=email_fixture(),
+                    portal_application={'url': 'https://careers.example.invalid/jobs/K01', 'url_verified': True})
+        control = dict(data['roles'][1], status='ready')
+        before = self.store.state()
+        for n, duplicate in enumerate((dict(role), dict(role, identity=''))):
+            with self.subTest(duplicate=n):
+                source = f'DEMO-CONTROL-{n}'
+                data.update(source=source, roles=[duplicate, role, control])
+                self.write(data)
+                self.assert_allowed(self.read(), ['K02'])
+                data['roles'] = [role, control]
+                self.write(data)
+                raw = self.path.read_bytes()
+                for _ in range(2):
+                    result = self.read()
+                    self.assert_allowed(result, ['K01', 'K02'])
+                    row = result['roles'][0]
+                    self.assertTrue(row['email_application']['can_prepare'])
+                    self.assertTrue(row['portal_application']['can_open'])
+                    self.assertEqual(self.portal_response(
+                        {'source': source, 'id': 'K01', 'identity': row['identity'],
+                         'fingerprint': row['portal_application']['fingerprint']})[0], 302)
+                    self.assertEqual(self.path.read_bytes(), raw)
+                    self.assertEqual(self.store.state(), before)
 
     def test_email_projection_only_for_verified_materials(self):
         data = fixture()
