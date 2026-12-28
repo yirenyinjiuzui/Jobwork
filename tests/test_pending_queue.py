@@ -333,6 +333,55 @@ class PendingQueue(unittest.TestCase):
         self.write(data)
         self.assertNotIn('email_application', self.read()['roles'][0])
 
+    def test_windows_reserved_device_names_are_not_verified_attachments(self):
+        data = fixture()
+        first = data['roles'][0]
+        first['portal_application'] = {'url': 'https://careers.example.invalid/jobs/K01', 'url_verified': True}
+        before = self.store.state()
+        # A Windows adapter may accidentally claim a device name is a file.
+        # Neither a required resume nor a supplementary attachment may be
+        # considered ready when its name cannot identify an ordinary file.
+        invalid = ('CON.pdf', 'nul.TXT', 'PRN.docx', 'AUX', 'COM1.pdf',
+                   'LPT9.pdf', 'COM¹.pdf', 'LPT².pdf', 'CON .pdf', 'CONIN$.pdf',
+                   'CONOUT$.pdf')
+        for name in invalid:
+            for is_resume in (True, False):
+                with self.subTest(filename=name, resume=is_resume):
+                    mail = email_fixture()
+                    if is_resume:
+                        mail['resume_attachment'] = name
+                        mail['required_attachments'][0]['filename'] = name
+                    else:
+                        mail['required_attachments'][1]['filename'] = name
+                    first['email_application'] = mail
+                    self.write(data)
+                    raw = self.path.read_bytes()
+                    result = self.read()
+                    self.assert_allowed(result, ['K01'])
+                    projected = result['roles'][0]['email_application']
+                    self.assertFalse(projected['can_prepare'])
+                    self.assertTrue(projected['reason'])
+                    self.assertNotIn('fingerprint', projected)
+                    self.assertTrue(result['roles'][0]['portal_application']['can_open'])
+                    self.assertEqual(self.path.read_bytes(), raw)
+                    self.assertEqual(self.store.state(), before)
+        # These are ordinary filenames; do not block them by prefix or
+        # restrict normal Chinese or multi-dot filenames.
+        for name in ('COM10.pdf', 'LPT10.pdf', 'CONIFER.pdf', 'Report COM1.pdf',
+                     'CV.2027.final.pdf', '简历.pdf'):
+            with self.subTest(ordinary=name):
+                mail = email_fixture()
+                mail['resume_attachment'] = name
+                mail['required_attachments'][0]['filename'] = name
+                first['email_application'] = mail
+                self.write(data)
+                raw = self.path.read_bytes()
+                projected = self.read()['roles'][0]['email_application']
+                self.assertTrue(projected['can_prepare'])
+                self.assertEqual(projected['attachments'], [name, 'Transcript.pdf'])
+                self.assertEqual(self.path.read_bytes(), raw)
+                self.assertEqual(self.store.state(), before)
+
     def test_verified_email_fingerprint_changes_and_no_ledger_write(self):
         data = fixture()
         first = data['roles'][0]
