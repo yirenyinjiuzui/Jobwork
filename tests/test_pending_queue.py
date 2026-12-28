@@ -256,6 +256,75 @@ class PendingQueue(unittest.TestCase):
                     self.assertEqual(self.path.read_bytes(), raw)
                     self.assertEqual(self.store.state(), before)
 
+    def test_sequential_number_reuse_revokes_old_handoff_until_process_exit(self):
+        original = dict(fixture()['roles'][0], email_application=email_fixture(),
+                        portal_application={'url': 'https://careers.example.invalid/jobs/A', 'url_verified': True})
+        replacement = dict(original, identity='replacement-identity', company='Fictional Other Lab')
+        control = dict(fixture()['roles'][1], status='ready')
+        before = self.store.state()
+        for n, first in enumerate((original, replacement)):
+            second = replacement if first is original else original
+            source = f'DEMO-SEQUENTIAL-{n}'
+            data = dict(fixture(), source=source, roles=[first, control])
+            self.write(data)
+            row = self.read()['roles'][0]
+            query = {'source': source, 'id': row['id'], 'identity': row['identity'],
+                     'fingerprint': row['portal_application']['fingerprint']}
+            self.assertEqual(self.portal_response(query)[0], 302)
+            data['roles'] = [dict(first, status='done'), control]
+            self.write(data)
+            self.assert_allowed(self.read(), ['K02'])
+            # A single replacement snapshot; A and B never coexist.
+            data['roles'] = [second, control]
+            self.write(data)
+            self.assertEqual(self.portal_response(query)[0], 409)
+            self.assert_allowed(self.read(), ['K02'])
+            self.path.unlink()
+            self.assertFalse(self.read()['available'])
+            for row_source, role, allowed in (
+                    (source, first, ['K02']), (source, second, ['K02']),
+                    (source + '-OTHER', first, ['K01', 'K02']), (source, first, ['K02'])):
+                with self.subTest(source=row_source, identity=role['identity']):
+                    data.update(source=row_source, roles=[role, control])
+                    self.write(data)
+                    raw = self.path.read_bytes()
+                    for _ in range(2):
+                        result = self.read()
+                        row = result['roles'][0]
+                        status, headers, _ = self.portal_response(dict(query, source=row_source))
+                        self.assertEqual(([r['id'] for r in result['roles'] if r['can_continue']],
+                                          'email_application' in row, 'portal_application' in row,
+                                          status, 'Location' in headers),
+                                         (allowed, row_source != source, row_source != source,
+                                          409 if row_source == source else 302, row_source != source))
+                        if row_source == source:
+                            self.assertIn('身份冲突', row['reason'])
+                            self.assertNotIn('email_application', row)
+                            self.assertNotIn('portal_application', row)
+                            self.assertEqual(status, 409)
+                            self.assertNotIn('Location', headers)
+                        else:
+                            self.assertTrue(row['email_application']['can_prepare'])
+                            self.assertEqual(status, 302)
+                        self.assertEqual(self.path.read_bytes(), raw)
+                        self.assertEqual(self.store.state(), before)
+
+    def test_sequential_unknown_or_display_only_changes_can_recover(self):
+        data = fixture()
+        original = dict(data['roles'][0], email_application=email_fixture())
+        self.write(dict(data, roles=[original]))
+        self.assert_allowed(self.read(), ['K01'])
+        before = self.store.state()
+        for changed in (dict(original, identity=''), dict(original, title='Changed display title'),
+                        dict(original, company='Changed Display Company')):
+            with self.subTest(changed=changed):
+                self.write(dict(data, roles=[changed]))
+                self.assert_allowed(self.read(), [])
+                self.write(dict(data, roles=[original]))
+                self.assert_allowed(self.read(), ['K01'])
+                self.assertTrue(self.read()['roles'][0]['email_application']['can_prepare'])
+        self.assertEqual(self.store.state(), before)
+
     def test_same_number_identical_or_unknown_identity_duplicates_can_recover(self):
         data = fixture()
         role = dict(data['roles'][0], email_application=email_fixture(),
