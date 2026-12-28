@@ -633,9 +633,27 @@ try {
   assert.match(visibleRows()[1].textContent,/L240/);
   assert.match(contentNode.textContent,/240 个岗位 · 2 个可继续/);
   assert.deepEqual(fs.readFileSync(queuePath),sourceBefore);
+  // The long queue must not require scrolling through the original list to
+  // reach the selected role's mail and portal controls.
+  await filter().handlers.click();
+  assert.equal(visibleRows().length,240);
+  const beforeOpenScroll=scrolls.length;
   await queueClick('继续办理');
+  const selectedHeading=()=>nodes(contentNode).find(e=>e.tagName==='h3'&&e.textContent==='已核对原岗位');
+  assert(selectedHeading());
+  assert.equal(document.activeElement,selectedHeading(),'explicit selection must land at the verified role');
+  assert.equal(scrolls.length,beforeOpenScroll+1,'explicit selection must reveal the verified role');
+  assert.equal(scrolls.at(-1).target,selectedHeading());
+  assert.ok(nodes(contentNode).indexOf(selectedHeading())<nodes(contentNode).indexOf(byid('pending-queue-list')),
+    'verified role actions must precede the 240 row list');
+  await filter().handlers.click();
   assert.equal(filter().attrs['aria-pressed'],'true');
+  const beforeDraftScroll=scrolls.length;
   await queueClick('核对并生成英文邮件草稿');
+  assert.equal(document.activeElement,selectedHeading(),'explicit draft preparation must return to the verified role');
+  assert.equal(scrolls.length,beforeDraftScroll+1);
+  assert.equal(scrolls.at(-1).target,selectedHeading());
+  const afterDraftScroll=scrolls.length;
   const filterEditor=byid('pending-mail-body');
   filterEditor.value='Fictional edited message';filterEditor.handlers.input();
   await filter().handlers.click();
@@ -655,6 +673,7 @@ try {
   await run('pollDashboard()');
   assert.equal(queueSearch(),searchInput);
   assert.equal(document.activeElement,searchInput);
+  assert.equal(scrolls.length,afterDraftScroll,'filters and background updates must not scroll');
   searchQueue('');
   await filter().handlers.click();
   assert.equal(visibleRows().length,2);
@@ -714,7 +733,9 @@ try {
   assert.equal(queueSearch().value,'');
   assert.equal(visibleRows().length,240);
   await queueClick('返回总览');
+  assert.equal(document.querySelector('#pending-mail-body'),undefined);
   fs.unlinkSync(queuePath);
+  scrolls.length=0; // Start the unrelated dashboard overflow scroll assertions fresh.
 
   const company='Fictional Overflow Lab', title='Intern';
   const basics={company,title,submitted_at:'2026-12-01 09:00'};
