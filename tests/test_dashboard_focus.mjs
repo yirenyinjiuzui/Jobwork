@@ -588,12 +588,19 @@ try {
   firstReady.email_application={recipient:'fixture@example.invalid',recipient_verified:true,
     resume_version:'CV v1',resume_attachment:'CV.pdf',required_attachments:[{filename:'CV.pdf',verified:true}]};
   firstReady.portal_application={url:'https://careers.example.invalid/L239',url_verified:true};
+  secondReady.portal_application={url:'https://careers.example.invalid/L240',url_verified:true};
+  largeQueue.roles[10].email_application=structuredClone(firstReady.email_application);
+  largeQueue.roles[10].portal_application=structuredClone(firstReady.portal_application);
   const writeLarge=()=>fs.writeFileSync(queuePath,JSON.stringify(largeQueue));
   writeLarge();
   await queueClick('待投递');
   const visibleRows=()=>nodes(byid('pending-queue-list')).filter(e=>e.tagName==='li');
   assert.equal(visibleRows().length,240,'baseline exposes 238 blocked rows ahead of actionable jobs');
   assert.match(contentNode.textContent,/240 个岗位 · 2 个可继续/);
+  assert.match(visibleRows()[238].textContent,/邮件已核 · 官网已核/,'both channels visible before opening a role');
+  assert.match(visibleRows()[239].textContent,/邮件待核 · 官网已核/,'portal-only role is distinguishable before selection');
+  assert.doesNotMatch(visibleRows()[10].textContent,/邮件已核|官网已核/,'blocked row never advertises a channel');
+  assert.equal(nodes(byid('pending-queue-list')).filter(e=>e.tagName==='a').length,0,'no direct links in snapshot');
   const filter=()=>byid('pending-queue-ready-only');
   assert.equal(filter().attrs['aria-pressed'],'false');
   assert.equal(filter().attrs['aria-controls'],'pending-queue-list');
@@ -669,7 +676,9 @@ try {
   const searchInput=queueSearch();
   searchQueue('L239');
   searchInput.focus();
-  largeQueue.roles[0].status='in_progress';writeLarge();
+  largeQueue.roles[0].status='in_progress';
+  secondReady.email_application=structuredClone(firstReady.email_application);
+  secondReady.portal_application.url_verified=false;writeLarge();
   await run('pollDashboard()');
   assert.equal(queueSearch(),searchInput);
   assert.equal(document.activeElement,searchInput);
@@ -677,6 +686,7 @@ try {
   searchQueue('');
   await filter().handlers.click();
   assert.equal(visibleRows().length,2);
+  assert.match(visibleRows()[1].textContent,/邮件已核 · 官网待核/,'unrelated channel changes sync without switching or clearing draft');
   assert.equal(byid('pending-mail-body'),filterEditor);
   assert(portalLink());
   secondReady.status='done';writeLarge();
@@ -708,6 +718,7 @@ try {
   await run('pollDashboard()');
   assert.equal(visibleRows().length,1);
   assert.match(visibleRows()[0].textContent,/L001/);
+  assert.match(visibleRows()[0].textContent,/邮件待核 · 官网待核/,'no channel must not look verified');
   await queueClick('刷新清单');
   assert.equal(filter().attrs['aria-pressed'],'true');
   assert.equal(visibleRows().length,1);
