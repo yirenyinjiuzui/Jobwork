@@ -503,6 +503,44 @@ class PendingQueue(unittest.TestCase):
         del role['portal_application'];self.write(data)
         self.assertNotIn('portal_application', self.read()['roles'][0])
 
+    def test_nonstandard_json_constants_invalidate_snapshot_and_old_portal(self):
+        data = fixture()
+        first = data['roles'][0]
+        first['email_application'] = email_fixture()
+        first['portal_application'] = {'url': 'https://careers.example.invalid/jobs/K01', 'url_verified': True}
+        before = self.store.state()
+        self.write(data)
+        baseline = self.read()
+        role = baseline['roles'][0]
+        query = {'source': baseline['source'], 'id': role['id'], 'identity': role['identity'],
+                 'fingerprint': role['portal_application']['fingerprint']}
+        self.assertEqual(self.portal_response(query)[0], 302)
+        self.assertTrue(role['email_application']['can_prepare'])
+        for token in ('NaN', 'Infinity', '-Infinity'):
+            for placement in ('top', 'nested'):
+                with self.subTest(token=token, placement=placement):
+                    # Python's default serializer emits these non-JSON
+                    # constants if an upstream numeric calculation fails.
+                    invalid = dict(data, metric='BAD_NUMBER') if placement == 'top' else {
+                        **data, 'roles': [dict(first, diagnostics={'metric': 'BAD_NUMBER'}), *data['roles'][1:]]}
+                    raw = json.dumps(invalid).replace('"BAD_NUMBER"', token).encode()
+                    self.path.write_bytes(raw)
+                    result = self.read()
+                    status, headers, _ = self.portal_response(query)
+                    self.assertEqual((result['available'], len(result['roles']), status, 'Location' in headers),
+                                     (False, 0, 409, False))
+                    self.assertEqual(result['roles'], [])
+                    self.assertEqual(self.path.read_bytes(), raw)
+                    self.assertEqual(self.store.state(), before)
+        # Literal strings, finite numbers and corrected snapshots are valid.
+        data['metrics'] = ['NaN', 'Infinity', '-Infinity', 0, 1.5, -2]
+        self.write(data)
+        raw = self.path.read_bytes()
+        self.assertEqual(self.read(), baseline)
+        self.assertEqual(self.portal_response(query)[0], 302)
+        self.assertEqual(self.path.read_bytes(), raw)
+        self.assertEqual(self.store.state(), before)
+
     def test_missing_or_malformed_source_no_demo_fallback(self):
         self.assertFalse(self.read()['available'])
         self.path.write_text('{"version":1,"source":"DEMO","roles":', encoding='utf-8')
