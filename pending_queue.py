@@ -29,6 +29,12 @@ def unique_object(pairs):
     return result
 
 
+def reject_json_constant(value):
+    # Python accepts NaN/Infinity by default, unlike valid JSON. A corrupt
+    # upstream snapshot must not authorize an old application handoff.
+    raise ValueError("nonstandard JSON constant")
+
+
 # A deliberately narrow single-address format. Ambiguous addresses, display
 # names and address lists require verification by the upstream adapter.
 _MAILBOX = re.compile(r"[A-Za-z0-9_+%'-]+(?:\.[A-Za-z0-9_+%'-]+)*@(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)+[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?")
@@ -139,7 +145,8 @@ class PendingApplications:
                     raw = stream.read(MAX_BYTES + 1)
                 if len(raw) > MAX_BYTES:
                     raise ValueError('snapshot too large')
-                data = json.loads(raw.decode('utf-8-sig'), object_pairs_hook=unique_object)
+                data = json.loads(raw.decode('utf-8-sig'), object_pairs_hook=unique_object,
+                                  parse_constant=reject_json_constant)
                 if not isinstance(data, dict) or type(data.get('version')) is not int or data['version'] != 1:
                     raise ValueError('unknown version')
                 source = clean_text(data.get('source'))
