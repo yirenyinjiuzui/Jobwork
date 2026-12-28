@@ -431,7 +431,10 @@ async function pollPendingQueue(){
   let data;
   try{data=await fetchPendingQueue();}
   finally{if(pendingQueuePollEpoch===epoch)pendingQueuePollEpoch=null;}
-  // A later explicit read, close, navigation or capture wins over this poll.
+  applyPendingQueueSnapshot(data,epoch);
+}
+function applyPendingQueueSnapshot(data,epoch){
+  // A later explicit read, close, navigation or capture wins over this result.
   if(epoch!==pendingQueueEpoch||!pendingQueueOpen||tab!=='dashboard')return;
   if(JSON.stringify(data)===JSON.stringify(pendingQueueData))return;
   const previous=pendingQueueSelection;
@@ -486,6 +489,28 @@ function closePendingQueue(){
   resetPendingQueue();
   render();qs('#dashboard-pending-queue')?.focus({preventScroll:true});
 }
+// Each clipboard action is explicitly requested and rechecks the original
+// role before copying. Never launch an email client or copy on a poll.
+async function copyPendingMailField(source,role,draft,key,label){
+  if(!pendingQueueOpen||tab!=='dashboard'||pendingQueueSelection!==role||pendingQueueDraft!==draft||pendingQueueData?.source!==source)return;
+  const value=key==='recipient'?role.email_application.recipient:draft[key];
+  const epoch=++pendingQueueEpoch;
+  const isCurrent=()=>epoch===pendingQueueEpoch&&pendingQueueOpen&&tab==='dashboard'&&pendingQueueSelection===role&&pendingQueueDraft===draft;
+  const data=await fetchPendingQueue();
+  if(!isCurrent())return;
+  // Apply the same revocation and safe list-update logic as the heartbeat;
+  // the currently mounted draft survives changes to other roles only.
+  applyPendingQueueSnapshot(data,epoch);
+  if(!isCurrent())return;
+  if(key!=='recipient'&&draft[key]!==value){announce('邮件草稿已编辑，请重新点击复制。',true);return;}
+  try{
+    if(!navigator.clipboard?.writeText)throw new Error('clipboard unavailable');
+    await navigator.clipboard.writeText(value);
+    if(isCurrent())announce('已复制'+label+'，仍需在邮件客户端人工核对；未发送。');
+  }catch{
+    if(isCurrent())announce('剪贴板不可用，请手工复制当前已核对内容。',true);
+  }
+}
 function pendingEmailPreparation(source, role){
   const mail=role.email_application;
   if(!mail)return paragraph('原方尚未提供邮件申请核对信息；不生成邮件草稿。','meta');
@@ -505,7 +530,9 @@ function pendingEmailPreparation(source, role){
     const body=field('pending-mail','body','英文正文（可编辑）',{kind:'textarea',value:draft.body,full:true,maxLength:4000});
     qs('input',subject).addEventListener('input',()=>{draft.subject=qs('input',subject).value;});
     qs('textarea',body).addEventListener('input',()=>{draft.body=qs('textarea',body).value;});
-    fields.push(paragraph('仅草稿，未发送、未提交。请替换署名并核对实际附件；刷新清单、另选岗位、离开总览或原方撤回/改变本岗核对信息会清除本次草稿。','meta'),subject,body);
+    fields.push(paragraph('仅草稿，未发送、未提交。请替换署名并核对实际附件；刷新清单、另选岗位、离开总览或原方撤回/改变本岗核对信息会清除本次草稿。','meta'),subject,body,
+      node('div','actions',...([['recipient','收件人'],['subject','主题'],['body','正文']].map(([key,label])=>btn('复制'+label,()=>copyPendingMailField(source,role,draft,key,label),'small')))),
+      paragraph('每次复制会重新读取原方岗位；只复制所选字段，不会自动打开邮箱、附加文件或发送。剪贴板需手工粘贴并再次核对。','meta'));
   }
   return node('div','details',node('h3','','邮件申请核对'),fields);
 }

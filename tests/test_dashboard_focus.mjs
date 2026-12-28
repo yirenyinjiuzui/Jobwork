@@ -49,6 +49,7 @@ class Element {
 function nodes(e){return [e,...(e.children??[]).flatMap(nodes)];}
 function matches(x,s){if(s.startsWith('#'))return x.id===s.slice(1);if(s==='[type=submit]')return x.type==='submit';if(s==='[data-tab]')return !!x.dataset?.tab;return x.tagName===s;}
 let host;
+const clipboardWrites=[];let clipboardReject=false;
 const downloads=[];
 class BrowserURL extends URL{
   static createObjectURL(file){downloads.push(file);return 'blob:fixture-profile';}
@@ -68,7 +69,7 @@ function init({hash='',storage=tabStorage,fetchRequest=(p,i)=>fetch(host+p,i)}={
 const location={origin:host,hash};
 const window={sessionStorage:storage,handlers:{},history:{state:null,replaceState(s,t,hash){this.state=s;location.hash=hash;}},
   addEventListener(event,fn){this.handlers[event]=fn;},scrollTo(){},confirm(){return true;}};
-const context={document,location,window, URL:BrowserURL,URLSearchParams,Blob,Date,Intl,FileReader:class{readAsDataURL(file){this.result='data:message/rfc822;base64,'+Buffer.from(file.content).toString('base64');this.onload();}},fetch:fetchRequest,setInterval(){},setTimeout,queueMicrotask,FormData:class{constructor(f){return Object.entries(f.elements).filter(([,e])=>e.type!=='file').map(([k,e])=>[k,e.value]);}}};
+const context={document,location,window,navigator:{clipboard:{writeText:async text=>{if(clipboardReject)throw Error("denied");clipboardWrites.push(text);}}}, URL:BrowserURL,URLSearchParams,Blob,Date,Intl,FileReader:class{readAsDataURL(file){this.result='data:message/rfc822;base64,'+Buffer.from(file.content).toString('base64');this.onload();}},fetch:fetchRequest,setInterval(){},setTimeout,queueMicrotask,FormData:class{constructor(f){return Object.entries(f.elements).filter(([,e])=>e.type!=='file').map(([k,e])=>[k,e.value]);}}};
 vm.createContext(context);
 vm.runInContext(fs.readFileSync(join(project,'web','app.js'),'utf8'),context);
 return expr=>vm.runInContext(expr,context);
@@ -186,6 +187,64 @@ try {
   await run('refresh()');
   assert.equal(byid('pending-mail-body').value,'Edited fictional email');
   assert.equal((await run("request('/api/state')")).applications.length,0);
+  // Copy exactly one current field per explicit click, with a fresh original
+  // queue check. Clipboard is simulated; the service and ledger are real.
+  const copyLabels=['复制收件人','复制主题','复制正文'];
+  const draftEditor=byid('pending-mail-body');
+  const subjectEditor=byid('pending-mail-subject');
+  subjectEditor.value='Edited fictional subject';subjectEditor.handlers.input();
+  const beforeCopyGets=queueGets;
+  for(const label of copyLabels)await queueClick(label);
+  assert.deepEqual(clipboardWrites,['hiring@example.invalid','Edited fictional subject','Edited fictional email']);
+  assert.equal(queueGets-beforeCopyGets,3,'all copies must re-read source');
+  assert.equal(byid('pending-mail-body'),draftEditor,'copy must not rebuild current draft');
+  clipboardReject=true;await queueClick('复制正文');clipboardReject=false;
+  assert.equal(clipboardWrites.length,3);assert.match(document.querySelector('#errors').textContent,/剪贴板/);
+  assert.equal(byid('pending-mail-body'),draftEditor);
+  // Status changes BEFORE the next heartbeat must reject a copied old draft.
+  queue.roles[0].status='done';writeQueue();await queueClick('复制正文');
+  assert.equal(clipboardWrites.length,3);assert.equal(document.querySelector('#pending-mail-body'),undefined);
+  assert.match(contentNode.textContent,/4 个岗位 · 0 个可继续/);
+  queue.roles[0].status='ready';writeQueue();await queueClick('刷新清单');
+  await queueClick('继续办理');await queueClick('核对并生成英文邮件草稿');
+  queue.roles[0].email_application.recipient='changed@example.invalid';writeQueue();await queueClick('复制收件人');
+  assert.equal(clipboardWrites.length,3);assert.equal(document.querySelector('#pending-mail-body'),undefined);
+  queue.roles[0].email_application.recipient='hiring@example.invalid';writeQueue();await queueClick('刷新清单');
+  await queueClick('继续办理');await queueClick('核对并生成英文邮件草稿');
+  // A delayed copy must not survive a source/selection reset.
+  const copyCaptured=new Promise(resolve=>{capturedQueue=resolve;});holdNextQueue=true;
+  const delayedCopy=queueClick('复制正文');await copyCaptured;
+  await queueClick('返回总览');await queueClick('待投递');await queueClick('继续办理');
+  await queueClick('核对并生成英文邮件草稿');releaseQueue();await delayedCopy;
+  assert.equal(clipboardWrites.length,3,'stale copy must have no side effect');
+  // Editing during the fresh check cancels the old click. No silent copy
+  // of the previous string, and the user can repeat the click on new text.
+  const editCaptured=new Promise(resolve=>{capturedQueue=resolve;});holdNextQueue=true;
+  const editCopy=queueClick('复制主题');await editCaptured;
+  byid('pending-mail-subject').value='Subject changed in flight';byid('pending-mail-subject').handlers.input();
+  releaseQueue();await editCopy;
+  assert.equal(clipboardWrites.length,3);assert.match(document.querySelector('#errors').textContent,/已编辑/);
+  assert.equal(byid('pending-mail-subject').value,'Subject changed in flight');
+  await queueClick('复制主题');assert.equal(clipboardWrites.at(-1),'Subject changed in flight');
+  // Withdrawing an attachment rejects copy before the next heartbeat.
+  const copyCount=clipboardWrites.length;
+  queue.roles[0].email_application.required_attachments[1].verified=false;writeQueue();
+  await queueClick('复制主题');assert.equal(clipboardWrites.length,copyCount);
+  assert.equal(document.querySelector('#pending-mail-body'),undefined);
+  queue.roles[0].email_application.required_attachments[1].verified=true;writeQueue();
+  await queueClick('刷新清单');await queueClick('继续办理');await queueClick('核对并生成英文邮件草稿');
+  // Source failure rejects both the copy and the old selection.
+  fs.unlinkSync(queuePath);await queueClick('复制收件人');assert.equal(clipboardWrites.length,copyCount);
+  assert.equal(document.querySelector('#pending-mail-subject'),undefined);assert.match(contentNode.textContent,/来源断开/);
+  writeQueue();await queueClick('刷新清单');await queueClick('继续办理');await queueClick('核对并生成英文邮件草稿');
+  // Immediate copy recheck must retain current edited draft and show changed
+  // unrelated original status, without any mutation of the upstream ledger.
+  byid('pending-mail-body').value='Edited current body';byid('pending-mail-body').handlers.input();
+  queue.roles[2].status='paused';writeQueue();const upstreamCopy=fs.readFileSync(queuePath,'utf8');
+  await queueClick('复制正文');assert.equal(clipboardWrites.at(-1),'Edited current body');
+  assert.match(contentNode.textContent,/暂缓/);assert.equal(fs.readFileSync(queuePath,'utf8'),upstreamCopy);
+  assert.equal((await run("request('/api/state')")).applications.length,0);
+  queue.roles[2].status='done';writeQueue();await run('pollDashboard()');
   // Actual polling must preserve the mounted editors, not only their strings.
   // A different client changes unrelated state, then the user keeps typing.
   for(const id of ['pending-mail-subject','pending-mail-body']){
