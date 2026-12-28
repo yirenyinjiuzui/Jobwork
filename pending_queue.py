@@ -126,7 +126,9 @@ class PendingApplications:
         # identity for a seen key is not silently approved by another refresh.
         self.seen = {}
         # A stable ID observed with multiple distinct upstream identities is
-        # ambiguous even if a later snapshot drops all but one of those rows.
+        # ambiguous even if each appeared in a different snapshot. Keep the
+        # first raw identity independently of mutable display fields.
+        self.seen_id_identity = {}
         self.conflicting_ids = set()
         # Reverse guard: one upstream identity must never acquire a different
         # stable ID within the same source. None is a latched ambiguity, not
@@ -185,10 +187,12 @@ class PendingApplications:
                 token = hashlib.sha256(json.dumps([identity, company, title], ensure_ascii=False).encode()).hexdigest() if identity and company and title else ''
                 key = (source, stable_id)
                 previous = self.seen.get(key)
-                if len(group) != 1:
-                    identities = {clean_text(item.get('identity')) for item in group} - {''}
-                    if len(identities) > 1:
+                identities = {clean_text(item.get('identity')) for item in group} - {''}
+                for observed in identities:
+                    first = self.seen_id_identity.setdefault(key, observed)
+                    if first != observed:
                         self.conflicting_ids.add(key)
+                if len(group) != 1:
                     reason = '身份冲突：来源编号重复'
                 elif key in self.conflicting_ids:
                     reason = '身份冲突：原编号曾对应多个岗位身份'
