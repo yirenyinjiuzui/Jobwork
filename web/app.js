@@ -582,7 +582,10 @@ function dashboardPendingQueueList(){
     terms.length?paragraph('当前显示 '+visible.length+' 个岗位（搜索结果）','meta'):null,
     visible.length?list(visible.map(role=>row([
       node('strong','',role.company||'公司待核实'),' · ',role.title||'岗位待核实',
-      shortMeta(data.source+' / '+role.id),badge(role.reason,role.can_continue===true?'active':'closed')],
+      shortMeta(data.source+' / '+role.id),badge(role.reason,role.can_continue===true?'active':'closed'),
+      role.can_continue===true?shortMeta(
+        role.email_application?.can_prepare===true?'邮件已核':'邮件待核',
+        role.portal_application?.can_open===true?'官网已核':'官网待核'):null],
       role.can_continue===true?btn('继续办理',()=>readPendingQueue({source:data.source,id:role.id,identity:role.identity}),'small'):null))):empty(terms.length&&data.roles.length?'没有匹配的岗位；可清除搜索或关闭仅看可继续。':pendingQueueReadyOnly&&data.roles.length?'当前没有可继续的岗位。':'该来源暂无岗位。')];
   const result=node('div','',listBody);result.id='pending-queue-list';return result;
 }
@@ -603,7 +606,7 @@ function dashboardPendingQueue(){
   const searchInput=qs('input',searchField);
   searchInput.setAttribute('aria-controls','pending-queue-list');
   searchInput.addEventListener('input',e=>{pendingQueueSearch=e.target.value;renderPendingQueueList();});
-  const section=card('待投递',paragraph('只读查看原清单；页面开启时随工作台轮询自动同步，也可手动刷新。','meta'),
+  const section=card('待投递',paragraph('只读查看原清单；页面开启时随工作台轮询自动同步，也可手动刷新。邮件及官网标记为当前来源快照，继续办理时仍会重新核对。','meta'),
     node('div','actions',btn('刷新清单',()=>readPendingQueue(),'small'),filter,btn('返回总览',closePendingQueue,'small')),searchField,body,dashboardPendingQueueList());
   section.id='dashboard-pending-queue-card';
   const heading=qs('h2',section);heading.id='pending-queue-heading';heading.tabIndex=-1;
