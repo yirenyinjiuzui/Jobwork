@@ -483,7 +483,13 @@ async function readPendingQueue(expected=null){
     }else announce('来源、岗位身份或办理条件已变化；未继续办理。',true);
   }
   render();
-  qs('#pending-queue-heading')?.focus({preventScroll:true});
+  // A successful explicit selection or draft request should land on its
+  // verified controls, not leave them below the entire original job list.
+  const selectedHeading=expected&&pendingQueueSelection&&qs('#pending-queue-selected-heading');
+  if(selectedHeading){
+    selectedHeading.focus({preventScroll:true});
+    selectedHeading.scrollIntoView({block:'start',inline:'nearest'});
+  }else qs('#pending-queue-heading')?.focus({preventScroll:true});
 }
 function closePendingQueue(){
   resetPendingQueue();
@@ -585,6 +591,9 @@ function dashboardPendingQueue(){
   const opened=pendingQueueSelection;
   const body=opened?node('div','details',node('h3','','已核对原岗位'),paragraph(data.source+' / '+opened.id+' · '+opened.company+' · '+opened.title),
       paragraph('可以准备下一步。仍须人工核对材料与投递入口；未新增或更新台账，也没有发送、提交申请。','meta'),pendingEmailPreparation(data.source,opened),pendingPortalPreparation(data.source,opened)):null;
+  if(body){
+    const selectedHeading=qs('h3',body);selectedHeading.id='pending-queue-selected-heading';selectedHeading.tabIndex=-1;
+  }
   const filter=btn('仅看可继续',null,'small view-choice');
   filter.addEventListener('click',togglePendingQueueReadyOnly);
   filter.id='pending-queue-ready-only';
@@ -595,7 +604,7 @@ function dashboardPendingQueue(){
   searchInput.setAttribute('aria-controls','pending-queue-list');
   searchInput.addEventListener('input',e=>{pendingQueueSearch=e.target.value;renderPendingQueueList();});
   const section=card('待投递',paragraph('只读查看原清单；页面开启时随工作台轮询自动同步，也可手动刷新。','meta'),
-    node('div','actions',btn('刷新清单',()=>readPendingQueue(),'small'),filter,btn('返回总览',closePendingQueue,'small')),searchField,dashboardPendingQueueList(),body);
+    node('div','actions',btn('刷新清单',()=>readPendingQueue(),'small'),filter,btn('返回总览',closePendingQueue,'small')),searchField,body,dashboardPendingQueueList());
   section.id='dashboard-pending-queue-card';
   const heading=qs('h2',section);heading.id='pending-queue-heading';heading.tabIndex=-1;
   return section;
