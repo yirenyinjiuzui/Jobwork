@@ -49,7 +49,7 @@ function rememberJobSourceFilter(value){
 let state=emptyState(), tab='dashboard', currentEdit=null, companyEdit=null, sourceEdit=null, search='', statusFilter='', applicationTypeFilter='', jobSearch='', jobRoute='', jobLinkFilter=readJobLinkFilter(), openOnly=true, generation=0;
 let resumeSchema, pendingInitialState;
 let profileHasChanges=null;
-let pendingQueueOpen=false, pendingQueueData=null, pendingQueueSelection=null, pendingQueueEpoch=0, pendingQueueDraft=null, pendingQueuePollEpoch=null, pendingQueueReadyOnly=false,pendingQueueSearch='';
+let pendingQueueOpen=false, pendingQueueData=null, pendingQueueSelection=null, pendingQueueEpoch=0, pendingQueueDraft=null, pendingQueuePollEpoch=null, pendingQueueCopyEpoch=null, pendingQueueReadyOnly=false,pendingQueueSearch='';
 const pages=['dashboard','discovery','tracking','profile'];
 
 function node(tag, cls='', ...children){
@@ -110,12 +110,12 @@ function announce(msg, isError=false){
   el.textContent=msg||'';el.hidden=!msg;
 }
 function clearMessages(){announce('');announce('',true);}
-async function withBusy(button,fn){
+async function withBusy(button,fn,blockPolling=true){
   if(button.disabled) return;
-  button.disabled=true;pendingActions++;clearMessages();
+  button.disabled=true;if(blockPolling)pendingActions++;clearMessages();
   try{await fn();}
   catch(e){announce(e instanceof Error?e.message:'操作失败，请稍后再试。',true);}
-  finally{button.disabled=false;pendingActions--;}
+  finally{button.disabled=false;if(blockPolling)pendingActions--;}
 }
 async function request(url,body){
   const init=body===undefined?{}:{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)};
@@ -411,6 +411,13 @@ function dashboardSubmissionActivity(now=new Date()){
     paragraph('未填写或需核对实际投递日期：'+a.unknown+' 条（不含待投递）；未来日期：'+a.future+' 条，均不计入以上统计。','meta'));
   result.id='dashboard-submission-activity';result.dataset.day=a.today;return result;
 }
+// Pending-queue actions are read-only and already own an epoch. An
+// abandoned read must not globally block polling in the new pane.
+function pendingQueueButton(text,fn,cls='small'){
+  const button=btn(text,null,cls);
+  button.addEventListener('click',()=>withBusy(button,fn,false));
+  return button;
+}
 // The source remains authoritative: explicit actions and the dashboard
 // heartbeat read it. No application save/import request is made from this pane.
 async function fetchPendingQueue(){
@@ -424,7 +431,7 @@ async function fetchPendingQueue(){
 }
 async function pollPendingQueue(){
   const epoch=pendingQueueEpoch;
-  if(tab!=='dashboard'||!pendingQueueOpen||pendingQueueData===null||pendingQueuePollEpoch===epoch)return;
+  if(tab!=='dashboard'||!pendingQueueOpen||pendingQueueData===null||(pendingQueuePollEpoch===epoch||pendingQueueCopyEpoch===epoch))return;
   // Explicit reads and navigation advance the epoch. An abandoned old
   // request can't block this panel, or release a newer poll's ownership.
   pendingQueuePollEpoch=epoch;
@@ -501,21 +508,24 @@ async function copyPendingMailField(source,role,draft,key,label){
   if(!pendingQueueOpen||tab!=='dashboard'||pendingQueueSelection!==role||pendingQueueDraft!==draft||pendingQueueData?.source!==source)return;
   const value=key==='recipient'?role.email_application.recipient:draft[key];
   const epoch=++pendingQueueEpoch;
+  pendingQueueCopyEpoch=epoch;
   const isCurrent=()=>epoch===pendingQueueEpoch&&pendingQueueOpen&&tab==='dashboard'&&pendingQueueSelection===role&&pendingQueueDraft===draft;
-  const data=await fetchPendingQueue();
-  if(!isCurrent())return;
-  // Apply the same revocation and safe list-update logic as the heartbeat;
-  // the currently mounted draft survives changes to other roles only.
-  applyPendingQueueSnapshot(data,epoch);
-  if(!isCurrent())return;
-  if(key!=='recipient'&&draft[key]!==value){announce('邮件草稿已编辑，请重新点击复制。',true);return;}
   try{
-    if(!navigator.clipboard?.writeText)throw new Error('clipboard unavailable');
-    await navigator.clipboard.writeText(value);
-    if(isCurrent())announce('已复制'+label+'，仍需在邮件客户端人工核对；未发送。');
-  }catch{
-    if(isCurrent())announce('剪贴板不可用，请手工复制当前已核对内容。',true);
-  }
+    const data=await fetchPendingQueue();
+    if(!isCurrent())return;
+    // Apply the same revocation and safe list-update logic as the heartbeat;
+    // the currently mounted draft survives changes to other roles only.
+    applyPendingQueueSnapshot(data,epoch);
+    if(!isCurrent())return;
+    if(key!=='recipient'&&draft[key]!==value){announce('邮件草稿已编辑，请重新点击复制。',true);return;}
+    try{
+      if(!navigator.clipboard?.writeText)throw new Error('clipboard unavailable');
+      await navigator.clipboard.writeText(value);
+      if(isCurrent())announce('已复制'+label+'，仍需在邮件客户端人工核对；未发送。');
+    }catch{
+      if(isCurrent())announce('剪贴板不可用，请手工复制当前已核对内容。',true);
+    }
+  }finally{if(pendingQueueCopyEpoch===epoch)pendingQueueCopyEpoch=null;}
 }
 function pendingEmailPreparation(source, role){
   const mail=role.email_application;
@@ -527,7 +537,7 @@ function pendingEmailPreparation(source, role){
     paragraph('必需附件（原方确认）：'+mail.attachments.join('、')),
     paragraph('仅显示原方的核对结果，工作台不会读取或附加文件。请确认实际收件人及文件后手工发送。','meta')
   ];
-  if(!pendingQueueDraft)fields.push(btn('核对并生成英文邮件草稿',()=>readPendingQueue({
+  if(!pendingQueueDraft)fields.push(pendingQueueButton('核对并生成英文邮件草稿',()=>readPendingQueue({
     source,id:role.id,identity:role.identity,mailFingerprint:mail.fingerprint
   }),'small'));
   else{
@@ -537,7 +547,7 @@ function pendingEmailPreparation(source, role){
     qs('input',subject).addEventListener('input',()=>{draft.subject=qs('input',subject).value;});
     qs('textarea',body).addEventListener('input',()=>{draft.body=qs('textarea',body).value;});
     fields.push(paragraph('仅草稿，未发送、未提交。请替换署名并核对实际附件；刷新清单、另选岗位、离开总览或原方撤回/改变本岗核对信息会清除本次草稿。','meta'),subject,body,
-      node('div','actions',...([['recipient','收件人'],['subject','主题'],['body','正文']].map(([key,label])=>btn('复制'+label,()=>copyPendingMailField(source,role,draft,key,label),'small')))),
+      node('div','actions',...([['recipient','收件人'],['subject','主题'],['body','正文']].map(([key,label])=>pendingQueueButton('复制'+label,()=>copyPendingMailField(source,role,draft,key,label),'small')))),
       paragraph('每次复制会重新读取原方岗位；只复制所选字段，不会自动打开邮箱、附加文件或发送。剪贴板需手工粘贴并再次核对。','meta'));
   }
   return node('div','details',node('h3','','邮件申请核对'),fields);
@@ -586,7 +596,7 @@ function dashboardPendingQueueList(){
       role.can_continue===true?shortMeta(
         role.email_application?.can_prepare===true?'邮件已核':'邮件待核',
         role.portal_application?.can_open===true?'官网已核':'官网待核'):null],
-      role.can_continue===true?btn('继续办理',()=>readPendingQueue({source:data.source,id:role.id,identity:role.identity}),'small'):null))):empty(terms.length&&data.roles.length?'没有匹配的岗位；可清除搜索或关闭仅看可继续。':pendingQueueReadyOnly&&data.roles.length?'当前没有可继续的岗位。':'该来源暂无岗位。')];
+      role.can_continue===true?pendingQueueButton('继续办理',()=>readPendingQueue({source:data.source,id:role.id,identity:role.identity}),'small'):null))):empty(terms.length&&data.roles.length?'没有匹配的岗位；可清除搜索或关闭仅看可继续。':pendingQueueReadyOnly&&data.roles.length?'当前没有可继续的岗位。':'该来源暂无岗位。')];
   const result=node('div','',listBody);result.id='pending-queue-list';return result;
 }
 function dashboardPendingQueue(){
@@ -607,7 +617,7 @@ function dashboardPendingQueue(){
   searchInput.setAttribute('aria-controls','pending-queue-list');
   searchInput.addEventListener('input',e=>{pendingQueueSearch=e.target.value;renderPendingQueueList();});
   const section=card('待投递',paragraph('只读查看原清单；页面开启时随工作台轮询自动同步，也可手动刷新。邮件及官网标记为当前来源快照，继续办理时仍会重新核对。','meta'),
-    node('div','actions',btn('刷新清单',()=>readPendingQueue(),'small'),filter,btn('返回总览',closePendingQueue,'small')),searchField,body,dashboardPendingQueueList());
+    node('div','actions',pendingQueueButton('刷新清单',()=>readPendingQueue(),'small'),filter,btn('返回总览',closePendingQueue,'small')),searchField,body,dashboardPendingQueueList());
   section.id='dashboard-pending-queue-card';
   const heading=qs('h2',section);heading.id='pending-queue-heading';heading.tabIndex=-1;
   return section;
@@ -636,7 +646,7 @@ function dashboard(){
   if(followUpLink){followUpLink.id='dashboard-hidden-followups';followUpLink.dataset.dashboardTodo='true';}
   const taskCard=card('优先处理',paragraph('根据记录里的日期和当前状态安排，等回复的岗位无需反复翻查。','meta'),followUpLink?node('div','actions',followUpLink):null,taskRows.length?list(taskRows.slice(0,8)):empty('暂无需要处理的事项。添加投递记录，或导入一封网测、面试通知。'),todos.length>8?dashboardOverflow('dashboard-more-todos','其余 '+(todos.length-8)+' 条待办',list(taskRows.slice(8))):null);
   const heading=qs('h2',taskCard);heading.id='dashboard-todo-heading';heading.tabIndex=-1;
-  const pendingButton=btn('待投递',()=>readPendingQueue(),'primary');pendingButton.id='dashboard-pending-queue';
+  const pendingButton=pendingQueueButton('待投递',()=>readPendingQueue(),'primary');pendingButton.id='dashboard-pending-queue';
   return [head('工作台 / 01','今天先做什么','开招、网测、面试与下一步放在同一个地方。',[pendingButton,btn('+ 记一笔投递',()=>{currentEdit=null;goTrack(null);queueMicrotask(()=>qs('#editor')?.scrollIntoView());},'primary')]),counts,pendingQueueOpen?dashboardPendingQueue():null,node('div','grid',taskCard,card('岗位提醒',paragraph('首次成功检查只建立基线，以后发现新岗位或重新开放时，会在这里提示。启动本机程序后才会轮询。','meta'),typeof Notification!=='undefined'&&!desktopAlerts?btn('开启桌面提醒（本页）',enableDesktopAlerts,'small'):null,alertRows.length?list(alertRows.slice(0,12)):empty('还没有开招提醒。请先在「公司与岗位」添加招聘来源。'),alertRows.length>12?dashboardOverflow('dashboard-more-alerts','其余 '+(alertRows.length-12)+' 条提醒',list(alertRows.slice(12))):null,unreadCount>unread.length?paragraph('还有 '+(unreadCount-unread.length)+' 条较早未读提醒；标记当前未读后可继续查看。','meta'):null,unreadCount&&latestAlertId?node('div','actions',btn('全部标为已读',()=>mutate('/api/notifications/read',{through_id:latestAlertId},'已标记本批提醒为已读。'),'small')):null)),state.applications.length?dashboardSubmissionActivity():null,state.applications.length===0?card('先试用模拟数据',paragraph('不会读取真实邮箱，也不会联系招聘方。'),btn('载入演示记录',()=>mutate('/api/demo',{},'演示记录已加载。'))):null];
 }
 function inferHK(loc){return /香港|hong\s*kong|\bHKSAR\b|\bHK\b|Kowloon|九龍|九龙/i.test(loc||'');}
