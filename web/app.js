@@ -316,12 +316,13 @@ function focusDashboardTodo(id){
   }
 }
 async function pollDashboard(){
-  if((tab!=='dashboard'&&!desktopAlerts)||pendingActions||pollActive||(document.hidden&&!desktopAlerts))return;
+  if((tab!=='dashboard'&&!desktopAlerts)||pendingActions||(document.hidden&&!desktopAlerts))return;
+  // Both reads have independent in-flight guards. A slow dashboard-state
+  // response must not skip later reads of the upstream application queue.
+  const queuePoll=pollPendingQueue();
+  if(pollActive){await queuePoll;return;}
   pollActive=true;
   const previousGeneration=generation;
-  // Read the optional source independently; a slow source must not delay
-  // normal workbench status updates or reminders.
-  const queuePoll=pollPendingQueue();
   try{
     const data=await request('/api/state');
     if((tab!=='dashboard'&&!desktopAlerts)||pendingActions||previousGeneration!==generation)return;

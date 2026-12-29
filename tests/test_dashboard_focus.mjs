@@ -89,10 +89,11 @@ try {
     server.once('exit',status=>{clearTimeout(timer);reject(new Error('Local test server stopped ('+status+'): '+stderr));});
   });
   let holdNextQueue=false, capturedQueue, releaseQueue, queueGets=0;
-  let holdNextState=false, capturedState, releaseState;
+  let holdNextState=false, capturedState, releaseState, stateGets=0;
   run=init({fetchRequest:async(p,i)=>{
     const response=await fetch(host+p,i);
     if(p==='/api/pending-applications')queueGets++;
+    if(p==='/api/state')stateGets++;
     if(p==='/api/state'&&holdNextState){
       holdNextState=false;
       const gate=new Promise(resolve=>{releaseState=resolve;});capturedState();
@@ -304,6 +305,60 @@ try {
   assert.doesNotMatch(contentNode.textContent,/已核对原岗位/);
   await run('pollDashboard()');
   assert.match(contentNode.textContent,/4 个岗位 · 0 个可继续/);
+  assert.equal((await run("request('/api/state')")).applications.length,0);
+  queue.roles[0].status='ready';writeQueue();
+  await run('pollDashboard()');
+  assert.match(contentNode.textContent,/4 个岗位 · 1 个可继续/);
+  await queueClick('继续办理');
+  await queueClick('核对并生成英文邮件草稿');
+  // The reverse direction matters too: a slow ordinary dashboard response
+  // cannot prevent a subsequent source heartbeat. The old state response
+  // remains pending, while the already-completed first source read is stale.
+  await request('/api/company',{name:'Fictional Delayed State With Queue'});
+  const stateHeld=new Promise(resolve=>{capturedState=resolve;});holdNextState=true;
+  const slowState=run('pollDashboard()');
+  await stateHeld;
+  const awaitSourceIdle=async()=>{
+    const limit=Date.now()+5000;
+    while(run('pendingQueuePollEpoch!==null')){
+      if(Date.now()>limit)throw Error('source poll failed to finish');
+      await new Promise(resolve=>setImmediate(resolve));
+    }
+  };
+  try{
+    await awaitSourceIdle();
+    const beforeStateHeldQueue=queueGets,beforeStateHeldState=stateGets;
+    queue.roles[0].status='done';writeQueue();
+    const beforeHeldBytes=fs.readFileSync(queuePath,'utf8');
+    await run('pollDashboard()');
+    assert.equal(queueGets,beforeStateHeldQueue+1,'source heartbeat must continue while ordinary dashboard state is held');
+    assert.equal(stateGets,beforeStateHeldState,'do not start overlapping ordinary state requests');
+    assert.match(contentNode.textContent,/4 个岗位 · 0 个可继续/);
+    assert.equal(document.querySelector('#pending-mail-body'),undefined);
+    assert.equal(portalLink(),undefined);
+    assert.equal(queueButton('继续办理'),undefined);
+    assert.equal(fs.readFileSync(queuePath,'utf8'),beforeHeldBytes);
+    // Each later heartbeat follows the same independent rule; closing the
+    // panel still suppresses source reads while the state response is pending.
+    const queueHeld=new Promise(resolve=>{capturedQueue=resolve;});holdNextQueue=true;
+    const secondSource=run('pollDashboard()');
+    await queueHeld;
+    const releaseSecondSource=releaseQueue;
+    try{
+      await run('pollDashboard()');
+      assert.equal(queueGets,beforeStateHeldQueue+2,'no duplicate source read while its latest request is held');
+      assert.equal(stateGets,beforeStateHeldState);
+    }finally{releaseSecondSource();await secondSource;}
+    await queueClick('返回总览');
+    await run('pollDashboard()');
+    assert.equal(queueGets,beforeStateHeldQueue+2);
+    assert.equal(stateGets,beforeStateHeldState);
+    await queueClick('待投递');
+    assert.match(contentNode.textContent,/4 个岗位 · 0 个可继续/);
+  }finally{releaseState();await slowState;}
+  assert.equal(run("state.companies.some(c=>c.name==='Fictional Delayed State With Queue')"),true,'late state response applies unrelated state without reverting queue');
+  assert.match(contentNode.textContent,/4 个岗位 · 0 个可继续/);
+  assert.equal(document.querySelector('#pending-mail-body'),undefined);
   assert.equal((await run("request('/api/state')")).applications.length,0);
   queue.roles[0].status='ready';writeQueue();
   await run('pollDashboard()');
