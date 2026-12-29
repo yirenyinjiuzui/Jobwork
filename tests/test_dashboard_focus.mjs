@@ -368,6 +368,57 @@ try {
   await queueClick('待投递');
   await queueClick('继续办理');
   await queueClick('核对并生成英文邮件草稿');
+  byid('pending-mail-body').value='Edited current body';byid('pending-mail-body').handlers.input();
+  // A held, abandoned explicit read must not block the new pane's heartbeat.
+  // Actual HTTP service + controlled response delivery (no real mail).
+  for(const [mode,label] of [['copy','复制正文'],['refresh','刷新清单'],['select','继续办理'],['draft','核对并生成英文邮件草稿']]){
+    if(mode==='draft')await queueClick('继续办理');
+    const captured=new Promise(resolve=>{capturedQueue=resolve;});holdNextQueue=true;
+    const abandoned=queueClick(label);await captured;
+    const releaseAbandoned=releaseQueue;
+    const beforeAbandonedCopy=clipboardWrites.length;
+    try{
+      await queueClick('返回总览');await queueClick('待投递');await queueClick('继续办理');
+      await queueClick('核对并生成英文邮件草稿');
+      byid('pending-mail-body').value='New fictional draft';byid('pending-mail-body').handlers.input();
+      queue.roles[0].status='done';writeQueue();
+      const reads=queueGets;
+      await run('pollDashboard()');
+      assert.equal(queueGets,reads+1,mode+': abandoned explicit action must not block new panel sync');
+      assert.match(contentNode.textContent,/4 个岗位 · 0 个可继续/);
+      assert.equal(document.querySelector('#pending-mail-body'),undefined);
+      assert.equal(portalLink(),undefined);
+    }finally{releaseAbandoned();await abandoned;}
+    assert.match(contentNode.textContent,/4 个岗位 · 0 个可继续/,'abandoned response must not restore original state');
+    assert.equal(clipboardWrites.length,beforeAbandonedCopy,'abandoned copy cannot write clipboard');
+    assert.equal((await run("request('/api/state')")).applications.length,0);
+    assert.deepEqual(JSON.parse(fs.readFileSync(queuePath,'utf8')),queue);
+    queue.roles[0].status='ready';writeQueue();await run('pollDashboard()');
+    await queueClick('继续办理');await queueClick('核对并生成英文邮件草稿');
+  }
+
+  // A stale copy's completion must not release the newer copy's own guard.
+  const copyAWithhold=new Promise(resolve=>{capturedQueue=resolve;});holdNextQueue=true;
+  const copyA=queueClick('复制正文');await copyAWithhold;const releaseCopyA=releaseQueue;
+  let copyB,releaseCopyB;
+  try{
+    await queueClick('返回总览');await queueClick('待投递');await queueClick('继续办理');
+    await queueClick('核对并生成英文邮件草稿');
+    const copyBWithhold=new Promise(resolve=>{capturedQueue=resolve;});holdNextQueue=true;
+    copyB=queueClick('复制主题');await copyBWithhold;releaseCopyB=releaseQueue;
+    releaseCopyA();await copyA;
+    const reads=queueGets;
+    await run('pollDashboard()');
+    assert.equal(queueGets,reads,'older copy cannot release newer copy guard');
+    releaseCopyB();await copyB;
+    assert.equal(clipboardWrites.at(-1),byid('pending-mail-subject').value);
+    queue.roles[0].status='done';writeQueue();await run('pollDashboard()');
+    assert.equal(queueGets,reads+1,'current copy completion must release its guard');
+    assert.match(contentNode.textContent,/4 个岗位 · 0 个可继续/);
+    assert.equal(document.querySelector('#pending-mail-body'),undefined);
+  }finally{releaseCopyA();await copyA;if(copyB){releaseCopyB();await copyB;}}
+  queue.roles[0].status='ready';writeQueue();await run('pollDashboard()');
+  await queueClick('继续办理');await queueClick('核对并生成英文邮件草稿');
 
   // Native acceptance: an abandoned old-panel poll must not prevent the
   // new panel from synchronizing independently, or release its newer guard.
